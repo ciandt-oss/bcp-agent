@@ -39,9 +39,25 @@ The application orchestrates 14 cells across 3 parallel execution waves:
 
 **Total BCP** = `functional_aggregator.score + nfr_scoring.score`
 
-## Recommended Model
+## Supported BCP Versions
 
-The recommended model is `gpt-6-luna` with `temperature=0`. This combination was tested with the 13-dimensions pipeline and produces the lowest Coefficient of Variation (CV) across repeated executions. All providers default to this model unless overridden via environment variables.
+The BCP Calculator supports **5 declarative calculation pipelines** (`13d` is the default). Version selection follows strict precedence:
+
+**explicit argument (`--version` / `version`) > `BCP_VERSION` environment variable > `13d` (default)**
+
+| Version | Pipeline ID | Cells | Maturity | Default / Reference Model | Validated Models (`temperature=0`) |
+|---------|-------------|-------|----------|---------------------------|------------------------------------|
+| `13d` *(default)* | `bcp-calculator-13dimensions-v2` | 14 | Yes (CMS, IMS) | `gpt-6-luna` | `gpt-6-luna`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `amazon.nova-lite` |
+| `simplified-v2` | `bcp-calculator-simplified-v2` | 5 | Yes (CMS, IMS) | `mistral-small-2503` | `mistral-small-2503` *(calibrated reference)* |
+| `simplified-v1` | `bcp-calculator-simplified-v1` | 6 | Yes (CMS, IMS) | `gpt-4o-mini` | `gpt-4o-mini` *(calibrated reference)* |
+| `independent` | `bcp-calculator-independent-v1` | 6 | Yes (CMS, IMS) | `gpt-4o-mini` | `gpt-4o-mini` *(calibrated reference)* |
+| `fp-snap` | `bcp-calculator-snap-v1` | 2 | No | `gpt-4o-mini` | `gpt-4o-mini` *(calibrated reference)* |
+
+## Recommended Model & Model Governance
+
+- **Official validated models for `13d` (`temperature=0`)**: `gpt-6-luna` (default — automatically resolves `src/bcp/prompts/thirteen/overrides/gpt-6-luna/`), `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, and `amazon.nova-lite`.
+- **Calibrated reference models for other versions**: `mistral-small-2503` for `simplified-v2`, and `gpt-4o-mini` for `simplified-v1`, `independent`, and `fp-snap`.
+- **Non-blocking governance warnings**: Any model outside the approved list (or configured with `temperature != 0`) still executes normally, but emits a mandatory non-blocking warning indicating the model is not validated and score variation (CV) may be high. The result sets `"model_validated": false`, populates `"warnings"`, and the CLI text formatter displays a `=== WARNINGS ===` section.
 
 ## Installation
 
@@ -324,33 +340,44 @@ Choose the integration option that best fits your workflow. Click the links abov
 
 Run the BCP Calculator with a user story file:
 
-```
+```bash
 python run_cli.py path/to/user_story.md
+python run_cli.py path/to/user_story.md --version simplified-v2 --model mistral-small-2503
+python run_cli.py --list-versions
 ```
 
 ### Options
 
-- `--log-level`: Set the logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL). Default is INFO.
+- `--version`: BCP pipeline version (`13d`, `simplified-v2`, `simplified-v1`, `independent`, `fp-snap`, or alias). Precedence: `--version` > `BCP_VERSION` > `13d`.
+- `--list-versions`: Print all supported BCP versions, default models, and validated models, then exit.
+- `--model`: Override the LLM model name for this run.
+- `--provider`: LLM provider to use (`openai`, `claude`, `flow-openai`, `bedrock`, `openrouter`, `huggingface`). Default is `openai`.
+- `--format`: Output format (`text` or `json`). Default is `json`.
 - `--output-file`: Path to save the output results. If not provided, results are printed to stdout.
-- `--provider`: LLM provider to use (openai, claude, flow-openai, bedrock, openrouter, huggingface). Default is openai.
-- `--format`: Output format (text or json). Default is json.
-- `--max-workers`: Maximum number of parallel threads per wave (default: 5). Controls the ThreadPoolExecutor parallelism for Wave 1 cells.
+- `--max-workers`: Maximum number of parallel threads per wave (default: `5`). Controls the ThreadPoolExecutor parallelism for parallel cells.
+- `--log-level`: Set the logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). Default is `INFO`.
 
 For more detailed CLI usage information, see the [CLI Usage Guide](docs/usage/cli_usage.md).
 
 ## Output
 
 The output includes:
-- Results from each of the 14 cells in the pipeline
-- Final Business Complexity Points (BCP), calculated as `functional_aggregator.score + nfr_scoring.score`
-- Breakdown of points by dimension (10 functional dimensions + NFR)
-- Maturity evaluation scores (Complexity and INVEST, complementary — not included in BCP total)
+- Pipeline and governance metadata: `version`, `pipeline_id`, `model`, `model_validated`, and `warnings`
+- Results from each cell in the active pipeline (14 cells for `13d`)
+- Final Business Complexity Points (`total_bcp`), calculated via the pipeline's scoring formula (`functional_aggregator.score + nfr_scoring.score` for `13d`)
+- Breakdown of points by dimension for the active pipeline
+- Maturity evaluation scores (Complexity and INVEST, complementary — not included in BCP total; `{}` for `fp-snap`)
 
 ### Sample JSON Output
 
 ```json
 {
   "story_name": "User Story: Add Payment Method",
+  "version": "13d",
+  "pipeline_id": "bcp-calculator-13dimensions-v2",
+  "model": "gpt-6-luna",
+  "model_validated": true,
+  "warnings": [],
   "cells": {
     "functional_business_rules": {"score": 6, "raw_output": {}},
     "functional_interface_elements": {"score": 11, "raw_output": {}},
@@ -401,20 +428,22 @@ The output includes:
 - `src/mcp/`: MCP implementation
 - `src/sdk/`: SDK implementation
 - `src/bcp/`: Core package containing BCP calculator functionality
-  - `__init__.py`: Package exports (BCPCalculator, PromptHandler, FormulaEvaluator, LLMProvider, etc.)
-  - `bcp_calculator.py`: Core logic for orchestrating the 14-cell, 3-wave parallel pipeline
+  - `__init__.py`: Package exports (`BCPCalculator`, `PIPELINES`, `resolve_pipeline`, `list_pipelines`, `validate_model_governance`, `PromptHandler`, `FormulaEvaluator`, `LLMProvider`, etc.)
+  - `pipelines.py`: Declarative registry of all 5 BCP calculation pipelines (`13d`, `simplified-v2`, `simplified-v1`, `independent`, `fp-snap`)
+  - `model_utils.py`: Model-aware parameter handling and validated model governance rules
+  - `bcp_calculator.py`: Multi-version wave-based pipeline orchestrator
   - `formula_evaluator.py`: Safe AST-based formula evaluator for dimension scoring
-  - `prompt_handler.py`: Handles loading and processing `.md` prompt templates from subdirectories, story dict bindings, and JSON parsing
-  - `llm_providers.py`: Provider abstraction for different LLM services
+  - `prompt_handler.py`: Handles loading `.md` prompt templates (including automatic `overrides/<model>/` resolution), story dict bindings, and JSON parsing
+  - `llm_providers.py`: Provider abstraction for different LLM services with per-call overrides
   - `simple_llm_provider.py`: Default LLM provider using httpx directly for OpenAI-compatible endpoints
   - `bedrock_provider.py`: Native AWS Bedrock Converse API provider using httpx
   - `logger.py`: Custom logging functionality
-  - `prompts/thirteen/`: Directory containing the 13-dimensions prompt templates (`.md` files)
-    - `functional/`: 10 functional dimension prompts + aggregator prompt
-    - `functional-scoring.md`: V1 monolithic scoring prompt (kept for comparison)
-    - `nfr-scoring.md`: NFR scoring prompt (3 NFR dimensions)
-    - `complexity-maturity.md`: Complexity maturity evaluation prompt
-    - `invest-maturity.md`: INVEST maturity evaluation prompt
+  - `prompts/`: 36 `.md` prompt templates across all 5 pipelines + model overrides
+    - `thirteen/`: 13-dimensions prompts (`functional/`, `nfr-scoring.md`, `complexity-maturity.md`, `invest-maturity.md`, `overrides/gpt-6-luna/`)
+    - `bcp-simplified-v2/`: Simplified V2 prompts (5 cells)
+    - `bcp-simplified/`: Simplified V1 prompts (6 cells)
+    - `bcp-independent/`: Independent scoring prompts (6 cells)
+    - `fp-snap/`: Function Points + SNAP prompts (2 cells)
 
 ### Testing and Utilities
 - `tests/test_bcp_calculator.py`: Unit tests for the calculator
@@ -478,9 +507,9 @@ A standalone Python script (stdlib only — no pip packages required) that:
 
 | Action | Purpose |
 |--------|---------|
-| Submit job | `POST /calculate` with story content and provider |
+| Submit job | `POST /calculate` with story content, provider, and explicit `"version": "13d"` |
 | Poll status | `GET /status/{job_id}` every 3 seconds until completed or failed |
-| Parse result | Extracts BCP total, CMS, IMS, and 13 dimension scores from the response |
+| Parse result | Extracts BCP total, `model`, `model_validated`, `warnings`, CMS, IMS, and 13 dimension scores from the response |
 | Retry | Automatically retries up to 2 more times if any cells fail |
 
 ```bash

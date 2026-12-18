@@ -1,5 +1,5 @@
-# Include prompt templates (13-dimensions pipeline)
-recursive-include src/bcp/prompts/thirteen *.md
+# Include prompt templates
+recursive-include src/bcp/prompts *.md
 
 # Include documentation
 include README.md
@@ -10,8 +10,8 @@ include docs/usage/*.md
 # Include example files
 include tests/data/*.md
 
-# Include environment example
-include .env.example
+# Include environment examples
+include .env.*.example
 
 # Exclude specific files
 exclude .env

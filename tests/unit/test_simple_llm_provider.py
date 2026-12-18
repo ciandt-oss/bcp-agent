@@ -1,12 +1,12 @@
 import logging
 import os
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
-import pytest
 import httpx
+import pytest
 
-from bcp.simple_llm_provider import SimpleLLMProvider, PLACEHOLDER_KEYS
 from bcp.logger import setup_logger
+from bcp.simple_llm_provider import PLACEHOLDER_KEYS, SimpleLLMProvider
 
 
 @pytest.fixture
@@ -19,14 +19,13 @@ def mock_response():
     """Create a mock httpx.Response with a valid Chat Completions JSON body."""
     resp = MagicMock()
     resp.status_code = 200
-    resp.json.return_value = {
-        "choices": [{"message": {"content": "LLM response text"}}]
-    }
+    resp.json.return_value = {"choices": [{"message": {"content": "LLM response text"}}]}
     resp.raise_for_status = MagicMock()
     return resp
 
 
 # --- Initialization ---
+
 
 def test_init_defaults(logger):
     provider = SimpleLLMProvider(logger, model="gpt-6-luna")
@@ -56,11 +55,13 @@ def test_init_strips_trailing_slash(logger):
 
 def test_inherits_from_llm_provider(logger):
     from bcp.llm_providers import LLMProvider
+
     provider = SimpleLLMProvider(logger, model="test")
     assert isinstance(provider, LLMProvider)
 
 
 # --- Auth header behavior ---
+
 
 def test_should_send_auth_with_real_key(logger):
     provider = SimpleLLMProvider(logger, model="test", api_key="sk-real-key-12345")
@@ -86,10 +87,13 @@ def test_should_not_send_auth_with_none_key(logger, monkeypatch):
 
 # --- invoke() ---
 
+
 @patch("bcp.simple_llm_provider.httpx.post")
 def test_invoke_returns_response_text(mock_post, logger, mock_response):
     mock_post.return_value = mock_response
-    provider = SimpleLLMProvider(logger, model="gpt-6-luna", base_url="http://localhost:8080/v1", api_key="test-key")
+    provider = SimpleLLMProvider(
+        logger, model="gpt-6-luna", base_url="http://localhost:8080/v1", api_key="test-key"
+    )
     result = provider.invoke("Test prompt")
     assert result == "LLM response text"
 
@@ -97,7 +101,9 @@ def test_invoke_returns_response_text(mock_post, logger, mock_response):
 @patch("bcp.simple_llm_provider.httpx.post")
 def test_invoke_sends_auth_header_with_real_key(mock_post, logger, mock_response):
     mock_post.return_value = mock_response
-    provider = SimpleLLMProvider(logger, model="gpt-4o", base_url="https://api.openai.com/v1", api_key="sk-real-key")
+    provider = SimpleLLMProvider(
+        logger, model="gpt-4o", base_url="https://api.openai.com/v1", api_key="sk-real-key"
+    )
     provider.invoke("Test prompt")
     call_kwargs = mock_post.call_args
     headers = call_kwargs.kwargs.get("headers", {})
@@ -108,7 +114,9 @@ def test_invoke_sends_auth_header_with_real_key(mock_post, logger, mock_response
 @patch("bcp.simple_llm_provider.httpx.post")
 def test_invoke_omits_auth_header_with_placeholder_key(mock_post, logger, mock_response):
     mock_post.return_value = mock_response
-    provider = SimpleLLMProvider(logger, model="gpt-6-luna", base_url="http://localhost:8080/v1", api_key="test-key")
+    provider = SimpleLLMProvider(
+        logger, model="gpt-6-luna", base_url="http://localhost:8080/v1", api_key="test-key"
+    )
     provider.invoke("Test prompt")
     call_kwargs = mock_post.call_args
     headers = call_kwargs.kwargs.get("headers", {})
@@ -118,7 +126,14 @@ def test_invoke_omits_auth_header_with_placeholder_key(mock_post, logger, mock_r
 @patch("bcp.simple_llm_provider.httpx.post")
 def test_invoke_sends_correct_payload(mock_post, logger, mock_response):
     mock_post.return_value = mock_response
-    provider = SimpleLLMProvider(logger, model="gpt-4o", base_url="http://localhost:8080/v1", api_key="test-key", temperature=0, max_tokens=2048)
+    provider = SimpleLLMProvider(
+        logger,
+        model="gpt-4o",
+        base_url="http://localhost:8080/v1",
+        api_key="test-key",
+        temperature=0,
+        max_tokens=2048,
+    )
     provider.invoke("My prompt text")
     call_kwargs = mock_post.call_args
     json_payload = call_kwargs.kwargs.get("json", {})
@@ -132,7 +147,9 @@ def test_invoke_sends_correct_payload(mock_post, logger, mock_response):
 @patch("bcp.simple_llm_provider.httpx.post")
 def test_invoke_calls_correct_url(mock_post, logger, mock_response):
     mock_post.return_value = mock_response
-    provider = SimpleLLMProvider(logger, model="test", base_url="http://localhost:8080/v1", api_key="test-key")
+    provider = SimpleLLMProvider(
+        logger, model="test", base_url="http://localhost:8080/v1", api_key="test-key"
+    )
     provider.invoke("prompt")
     call_args = mock_post.call_args
     assert call_args.args[0] == "http://localhost:8080/v1/chat/completions"
@@ -140,16 +157,19 @@ def test_invoke_calls_correct_url(mock_post, logger, mock_response):
 
 # --- Error handling ---
 
+
 @patch("bcp.simple_llm_provider.httpx.post")
 def test_invoke_raises_on_http_error(mock_post, logger):
     mock_post.return_value = MagicMock(
         status_code=500,
         text="Internal Server Error",
-        raise_for_status=MagicMock(side_effect=httpx.HTTPStatusError(
-            "500 Internal Server Error",
-            request=MagicMock(),
-            response=MagicMock(status_code=500, text="Internal Server Error")
-        ))
+        raise_for_status=MagicMock(
+            side_effect=httpx.HTTPStatusError(
+                "500 Internal Server Error",
+                request=MagicMock(),
+                response=MagicMock(status_code=500, text="Internal Server Error"),
+            )
+        ),
     )
     provider = SimpleLLMProvider(logger, model="test", api_key="test-key")
     with pytest.raises(httpx.HTTPStatusError):
@@ -174,6 +194,7 @@ def test_invoke_raises_on_connection_error(mock_post, logger):
 
 # --- get_model() ---
 
+
 def test_get_model_raises_not_implemented(logger):
     provider = SimpleLLMProvider(logger, model="test")
     with pytest.raises(NotImplementedError):
@@ -181,6 +202,7 @@ def test_get_model_raises_not_implemented(logger):
 
 
 # --- Reasoning model temperature handling ---
+
 
 @patch("bcp.simple_llm_provider.httpx.post")
 def test_invoke_omits_temperature_for_gpt6(mock_post, logger, monkeypatch):
@@ -227,7 +249,9 @@ def test_invoke_includes_temperature_for_non_reasoning(mock_post, logger, monkey
     mock_response.raise_for_status = MagicMock()
     mock_post.return_value = mock_response
 
-    provider = SimpleLLMProvider(logger, model="claude-sonnet-4-6", base_url="http://localhost:8080/v1")
+    provider = SimpleLLMProvider(
+        logger, model="claude-sonnet-4-6", base_url="http://localhost:8080/v1"
+    )
     provider.invoke("Hello")
 
     payload = mock_post.call_args[1]["json"]
@@ -237,8 +261,11 @@ def test_invoke_includes_temperature_for_non_reasoning(mock_post, logger, monkey
 
 # --- 400 fallback for reasoning models that don't support reasoning_effort="none" ---
 
+
 @patch("bcp.simple_llm_provider.httpx.post")
-def test_invoke_400_fallback_removes_reasoning_effort_and_temperature(mock_post, logger, monkeypatch):
+def test_invoke_400_fallback_removes_reasoning_effort_and_temperature(
+    mock_post, logger, monkeypatch
+):
     """When a reasoning model rejects reasoning_effort='none' with HTTP 400, the retry
     should remove reasoning_effort, temperature, and revert max_completion_tokens to max_tokens."""
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
@@ -249,6 +276,7 @@ def test_invoke_400_fallback_removes_reasoning_effort_and_temperature(mock_post,
     def capture_and_respond(*args, **kwargs):
         # Deep copy the json payload at call time
         import copy
+
         captured_payloads.append(copy.deepcopy(kwargs.get("json", {})))
         call_index = len(captured_payloads) - 1
         if call_index == 0:

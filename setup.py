@@ -19,6 +19,7 @@ setup(
     package_dir={"": "src"},
     packages=find_packages(where="src"),
     include_package_data=True,
+    package_data={"bcp": ["prompts/**/*.md"]},
     install_requires=[
         "langchain>=1.0.0",
         "langchain-core>=1.0.0",
@@ -31,6 +32,7 @@ setup(
         "fastapi>=0.115.0",
         "uvicorn>=0.38.0",
         "requests>=2.32.0",
+        "httpx>=0.27.0",
         "pydantic>=2.11.0",
     ],
     entry_points={

@@ -1,48 +1,57 @@
-"""Unit tests for model_utils — reasoning model detection and chat param building."""
+"""Unit tests for model_utils — reasoning detection, chat params, normalization, and governance."""
 
 import pytest
-from bcp.model_utils import is_reasoning_model, build_chat_params
+
+from bcp.model_utils import (
+    VALIDATED_MODELS_13D,
+    build_chat_params,
+    is_reasoning_model,
+    normalize_model_candidates,
+    validate_model_governance,
+)
 
 
-# --- is_reasoning_model ---
-
-@pytest.mark.parametrize("model", [
-    "gpt-5-nano",
-    "gpt-5",
-    "gpt-5.6",
-    "gpt-6-luna",
-    "gpt-6-sol",
-    "gpt-6-astra",
-    "openai.gpt-5.6-luna",
-    "openai/gpt-6-luna",
-    "o1",
-    "o1-mini",
-    "o3",
-    "o3-mini",
-    "o4",
-    "o4-mini",
-])
-def test_is_reasoning_model_true(model):
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-5-nano",
+        "gpt-5",
+        "gpt-5.6",
+        "gpt-6-luna",
+        "gpt-6-sol",
+        "gpt-6-astra",
+        "openai.gpt-5.6-luna",
+        "openai/gpt-6-luna",
+        "o1",
+        "o1-mini",
+        "o3",
+        "o3-mini",
+        "o4",
+        "o4-mini",
+    ],
+)
+def test_is_reasoning_model_true(model: str) -> None:
     assert is_reasoning_model(model) is True
 
 
-@pytest.mark.parametrize("model", [
-    "gpt-4o",
-    "gpt-4o-mini",
-    "claude-sonnet-4-6",
-    "anthropic.claude-sonnet-4-6",
-    "llama3.1:8b",
-    "Qwen/Qwen3.8-27B:novita",
-    "zai-org/GLM-5.2:novita",
-    "mistral-small",
-])
-def test_is_reasoning_model_false(model):
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-4o",
+        "gpt-4o-mini",
+        "claude-sonnet-4-6",
+        "anthropic.claude-sonnet-4-6",
+        "llama3.1:8b",
+        "Qwen/Qwen3.8-27B:novita",
+        "zai-org/GLM-5.2:novita",
+        "mistral-small",
+    ],
+)
+def test_is_reasoning_model_false(model: str) -> None:
     assert is_reasoning_model(model) is False
 
 
-# --- build_chat_params ---
-
-def test_build_chat_params_reasoning_model():
+def test_build_chat_params_reasoning_model() -> None:
     payload = build_chat_params(
         model="gpt-6-luna",
         temperature=0,
@@ -58,7 +67,7 @@ def test_build_chat_params_reasoning_model():
     assert "max_tokens" not in payload
 
 
-def test_build_chat_params_non_reasoning_model():
+def test_build_chat_params_non_reasoning_model() -> None:
     payload = build_chat_params(
         model="gpt-4o",
         temperature=0,
@@ -71,7 +80,7 @@ def test_build_chat_params_non_reasoning_model():
     assert payload["stream"] is False
 
 
-def test_build_chat_params_stream_true():
+def test_build_chat_params_stream_true() -> None:
     payload = build_chat_params(
         model="gpt-6-luna",
         temperature=0,
@@ -82,7 +91,7 @@ def test_build_chat_params_stream_true():
     assert payload["stream"] is True
 
 
-def test_build_chat_params_claude():
+def test_build_chat_params_claude() -> None:
     payload = build_chat_params(
         model="claude-sonnet-4-6",
         temperature=0,
@@ -91,3 +100,187 @@ def test_build_chat_params_claude():
     )
     assert payload["temperature"] == 0
     assert payload["max_tokens"] == 4096
+
+
+def test_validated_models_13d_constant() -> None:
+    assert VALIDATED_MODELS_13D == (
+        "gpt-6-luna",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "amazon.nova-lite",
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw_model", "expected_candidate"),
+    [
+        ("gpt-6-luna", "gpt-6-luna"),
+        ("GPT-6-LUNA", "gpt-6-luna"),
+        ("openai/gpt-6-luna", "gpt-6-luna"),
+        ("openai/gpt-6-luna:free", "gpt-6-luna"),
+        ("openai.gpt-6-luna", "gpt-6-luna"),
+        ("us.openai.gpt-6-luna", "gpt-6-luna"),
+        ("us.openai.gpt-6-luna-v1:0", "gpt-6-luna"),
+        ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite"),
+        ("google/gemini-3.5-flash-lite", "gemini-3.5-flash-lite"),
+        ("google/gemini-3.5-flash-lite:free", "gemini-3.5-flash-lite"),
+        ("gemini-3.1-flash-lite", "gemini-3.1-flash-lite"),
+        ("google/gemini-3.1-flash-lite", "gemini-3.1-flash-lite"),
+        ("amazon.nova-lite", "amazon.nova-lite"),
+        ("amazon/nova-lite", "amazon.nova-lite"),
+        ("amazon/nova-lite:free", "amazon.nova-lite"),
+        ("us.amazon.nova-lite-v1:0", "amazon.nova-lite"),
+        ("eu.amazon.nova-lite-v1:0", "amazon.nova-lite"),
+        ("apac.amazon.nova-lite-v1:0", "amazon.nova-lite"),
+        ("global.amazon.nova-lite-v1:0", "amazon.nova-lite"),
+        ("amazon.nova-lite-v1:0", "amazon.nova-lite"),
+        ("US.Amazon.Nova-Lite-v1:0", "amazon.nova-lite"),
+    ],
+)
+def test_normalize_model_candidates_approved_formats(
+    raw_model: str, expected_candidate: str
+) -> None:
+    candidates = normalize_model_candidates(raw_model)
+    assert expected_candidate in candidates
+    assert len(candidates) == len(set(candidates))
+
+
+def test_normalize_model_candidates_gpt_5_6_does_not_collide_with_gpt_6() -> None:
+    candidates = normalize_model_candidates("openai.gpt-5.6-luna")
+    assert "openai.gpt-5.6-luna" in candidates
+    assert "gpt-5.6-luna" in candidates
+    assert "gpt-6-luna" not in candidates
+
+
+@pytest.mark.parametrize(
+    "invalid_model",
+    [
+        None,
+        "",
+        "   ",
+        "../../gpt-6-luna",
+        "../../etc/passwd",
+        "a\\b",
+        "openai\\gpt-6-luna",
+        "foo/../gpt-6-luna",
+    ],
+)
+def test_normalize_model_candidates_rejects_empty_and_traversal(
+    invalid_model: str | None,
+) -> None:
+    assert normalize_model_candidates(invalid_model) == []
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    [
+        "gpt-6-luna",
+        "openai/gpt-6-luna",
+        "openai/gpt-6-luna:free",
+        "us.openai.gpt-6-luna-v1:0",
+        "gemini-3.5-flash-lite",
+        "google/gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "amazon.nova-lite",
+        "amazon/nova-lite",
+        "us.amazon.nova-lite-v1:0",
+    ],
+)
+def test_validate_model_governance_approved_at_zero_temperature(model_name: str) -> None:
+    is_compliant, warnings = validate_model_governance(
+        model_name=model_name,
+        approved_models=VALIDATED_MODELS_13D,
+        pipeline_version="13d",
+        pipeline_id="thirteen",
+        temperature=0.0,
+        is_multi_model_validated=True,
+    )
+    assert is_compliant is True
+    assert warnings == []
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    [
+        "claude-sonnet-4-6",
+        "openai.gpt-5.6-luna",
+        "zai-org/GLM-5.2:novita",
+        "llama3.1:8b",
+    ],
+)
+def test_validate_model_governance_unapproved_models_emit_warning(model_name: str) -> None:
+    is_compliant, warnings = validate_model_governance(
+        model_name=model_name,
+        approved_models=VALIDATED_MODELS_13D,
+        pipeline_version="13d",
+        pipeline_id="thirteen",
+        temperature=0.0,
+        is_multi_model_validated=True,
+    )
+    assert is_compliant is False
+    assert len(warnings) == 1
+    assert "not validated" in warnings[0]
+    assert "CV" in warnings[0]
+    assert "Approved validated models:" in warnings[0]
+    for approved in VALIDATED_MODELS_13D:
+        assert approved in warnings[0]
+
+
+def test_validate_model_governance_single_calibrated_reference_label() -> None:
+    is_compliant, warnings = validate_model_governance(
+        model_name="claude-sonnet-4-6",
+        approved_models=("gpt-6-luna",),
+        pipeline_version="simplified",
+        pipeline_id="bcp-simplified",
+        temperature=0.0,
+        is_multi_model_validated=False,
+    )
+    assert is_compliant is False
+    assert len(warnings) == 1
+    assert "Calibrated reference model: gpt-6-luna" in warnings[0]
+
+
+def test_validate_model_governance_nonzero_temperature_warns() -> None:
+    is_compliant, warnings = validate_model_governance(
+        model_name="gpt-6-luna",
+        approved_models=VALIDATED_MODELS_13D,
+        pipeline_version="13d",
+        pipeline_id="thirteen",
+        temperature=0.7,
+        is_multi_model_validated=True,
+    )
+    assert is_compliant is False
+    assert len(warnings) == 1
+    assert "temperature=0.7" in warnings[0]
+    assert "CV" in warnings[0]
+
+
+def test_validate_model_governance_unapproved_and_nonzero_temperature_returns_two_warnings() -> (
+    None
+):
+    is_compliant, warnings = validate_model_governance(
+        model_name="claude-sonnet-4-6",
+        approved_models=VALIDATED_MODELS_13D,
+        pipeline_version="13d",
+        pipeline_id="thirteen",
+        temperature=0.5,
+        is_multi_model_validated=True,
+    )
+    assert is_compliant is False
+    assert len(warnings) == 2
+
+
+@pytest.mark.parametrize("empty_model", [None, "", "   "])
+def test_validate_model_governance_gracefully_handles_empty_model(
+    empty_model: str | None,
+) -> None:
+    is_compliant, warnings = validate_model_governance(
+        model_name=empty_model,
+        approved_models=VALIDATED_MODELS_13D,
+        pipeline_version="13d",
+        pipeline_id="thirteen",
+        temperature=0.7,
+        is_multi_model_validated=True,
+    )
+    assert is_compliant is True
+    assert warnings == []
