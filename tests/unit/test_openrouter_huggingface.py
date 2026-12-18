@@ -1,12 +1,13 @@
 """Unit tests for OpenRouter and HuggingFace provider configurations via get_provider()."""
 
 import logging
+from unittest.mock import MagicMock, patch
+
 import pytest
-from unittest.mock import patch, MagicMock
 
 from bcp.llm_providers import get_provider
-from bcp.simple_llm_provider import SimpleLLMProvider
 from bcp.logger import setup_logger
+from bcp.simple_llm_provider import SimpleLLMProvider
 
 
 @pytest.fixture
@@ -15,6 +16,7 @@ def logger():
 
 
 # --- OpenRouter: get_provider() returns SimpleLLMProvider with correct config ---
+
 
 def test_get_provider_openrouter(logger, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-key")
@@ -53,6 +55,7 @@ def test_get_provider_openrouter_no_extra_headers(logger, monkeypatch):
 
 # --- HuggingFace: get_provider() returns SimpleLLMProvider with correct config ---
 
+
 def test_get_provider_huggingface(logger, monkeypatch):
     monkeypatch.setenv("HF_TOKEN", "hf-test-token")
     monkeypatch.setenv("HF_MODEL_NAME", "meta-llama/Llama-3.3-70B-Instruct")
@@ -71,6 +74,7 @@ def test_get_provider_huggingface_default_model(logger, monkeypatch):
 
 
 # --- OpenRouter: invoke() sends correct URL and auth ---
+
 
 @patch("bcp.simple_llm_provider.httpx.post")
 def test_openrouter_invoke_calls_correct_url(mock_post, logger, monkeypatch):
@@ -94,9 +98,7 @@ def test_openrouter_invoke_calls_correct_url(mock_post, logger, monkeypatch):
 def test_openrouter_invoke_uses_bearer_token(mock_post, logger, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-my-key")
     mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "choices": [{"message": {"content": "Response"}}]
-    }
+    mock_response.json.return_value = {"choices": [{"message": {"content": "Response"}}]}
     mock_response.raise_for_status = MagicMock()
     mock_post.return_value = mock_response
 
@@ -114,9 +116,7 @@ def test_openrouter_invoke_includes_extra_headers(mock_post, logger, monkeypatch
     monkeypatch.setenv("OPENROUTER_SITE_URL", "https://myapp.com")
     monkeypatch.setenv("OPENROUTER_APP_TITLE", "BCP Calc")
     mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "choices": [{"message": {"content": "Response"}}]
-    }
+    mock_response.json.return_value = {"choices": [{"message": {"content": "Response"}}]}
     mock_response.raise_for_status = MagicMock()
     mock_post.return_value = mock_response
 
@@ -130,6 +130,7 @@ def test_openrouter_invoke_includes_extra_headers(mock_post, logger, monkeypatch
 
 
 # --- HuggingFace: invoke() sends correct URL and auth ---
+
 
 @patch("bcp.simple_llm_provider.httpx.post")
 def test_huggingface_invoke_calls_correct_url(mock_post, logger, monkeypatch):
@@ -153,9 +154,7 @@ def test_huggingface_invoke_calls_correct_url(mock_post, logger, monkeypatch):
 def test_huggingface_invoke_uses_bearer_token(mock_post, logger, monkeypatch):
     monkeypatch.setenv("HF_TOKEN", "hf-my-token")
     mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "choices": [{"message": {"content": "Response"}}]
-    }
+    mock_response.json.return_value = {"choices": [{"message": {"content": "Response"}}]}
     mock_response.raise_for_status = MagicMock()
     mock_post.return_value = mock_response
 
