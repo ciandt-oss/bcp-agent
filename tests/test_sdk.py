@@ -8,16 +8,17 @@ This script demonstrates three different ways to use the BCP Calculator:
 """
 
 import json
+import logging
 import os
 import subprocess
 import time
 from pathlib import Path
-import logging
 
 import requests
+from dotenv import load_dotenv
+
 from bcp.bcp_calculator import BCPCalculator
 from bcp.logger import setup_logger
-from dotenv import load_dotenv
 
 # Load environment variables
 load_dotenv()
@@ -32,12 +33,13 @@ Acceptance Criteria:
 3. User can set a new password that meets security requirements
 """
 
+
 def test_sdk_direct():
     """Test using the SDK directly."""
     print("\n=== Testing Direct SDK Usage ===")
 
     # Initialize provider and calculator
-    #provider = OpenAIProvider()
+    # provider = OpenAIProvider()
     log_level = getattr(logging, "DEBUG")
     logger = setup_logger(log_level)
 
@@ -51,12 +53,14 @@ def test_sdk_direct():
 
     return result
 
+
 def main():
     """Run all tests."""
     # Test SDK directly
     sdk_result = test_sdk_direct()
 
     print(f"SDK Total BCP: {sdk_result['total_bcp']}")
+
 
 if __name__ == "__main__":
     main()

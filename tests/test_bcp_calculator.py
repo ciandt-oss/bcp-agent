@@ -6,19 +6,19 @@ This script tests the BCP Calculator with sample user stories,
 producing per-dimension breakdowns and summary CSV reports.
 """
 
-import os
-import logging
-import json
 import argparse
 import csv
+import json
+import logging
+import os
 import sys
 from datetime import datetime
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../src')))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../src")))
 
 from dotenv import load_dotenv
-from bcp import BCPCalculator, setup_logger
 
+from bcp import BCPCalculator, setup_logger
 
 DIMENSIONS = [
     "business_rules",
@@ -43,14 +43,14 @@ def main():
         "--executions",
         type=int,
         default=1,
-        help="Number of times to execute BCP calculation for each story (default: 1)"
+        help="Number of times to execute BCP calculation for each story (default: 1)",
     )
     parser.add_argument(
         "--provider",
         type=str,
         default="openai",
         choices=["openai", "claude", "flow-litellm"],
-        help="LLM provider to use (default: openai)"
+        help="LLM provider to use (default: openai)",
     )
     args = parser.parse_args()
 
@@ -84,7 +84,7 @@ def main():
         logger.info(f"Testing with story: {story_file}")
 
         try:
-            with open(story_path, 'r', encoding='utf-8') as file:
+            with open(story_path, "r", encoding="utf-8") as file:
                 story_content = file.read()
 
             results_list = []
@@ -109,10 +109,9 @@ def main():
                 csv_rows.append(row)
 
             output_file = os.path.join(
-                output_path,
-                f"{os.path.splitext(story_file)[0]}_results.json"
+                output_path, f"{os.path.splitext(story_file)[0]}_results.json"
             )
-            with open(output_file, 'w', encoding='utf-8') as file:
+            with open(output_file, "w", encoding="utf-8") as file:
                 json.dump(results_list, file, indent=2, ensure_ascii=False)
             logger.info(f"Results saved to {output_file}")
 
@@ -120,10 +119,9 @@ def main():
             logger.error(f"Error processing {story_file}: {str(e)}")
 
     csv_output_path = os.path.join(
-        output_path,
-        f"bcp_13d_results-{datetime.now().strftime('_%Y%m%d_%H%M%S')}.csv"
+        output_path, f"bcp_13d_results-{datetime.now().strftime('_%Y%m%d_%H%M%S')}.csv"
     )
-    with open(csv_output_path, 'w', newline='', encoding='utf-8') as csvfile:
+    with open(csv_output_path, "w", newline="", encoding="utf-8") as csvfile:
         writer = csv.writer(csvfile)
         writer.writerow(csv_header)
         writer.writerows(csv_rows)
