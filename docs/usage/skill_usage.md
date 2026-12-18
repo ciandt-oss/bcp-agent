@@ -16,9 +16,12 @@ Before using the skill, make sure you have:
    cp .env.flow.example .env
    ```
    Then edit the `.env` file to add your API keys for the providers you want to use. Supported providers:
-   - OpenAI: set OPENAI_API_KEY and optional OPENAI_MODEL_NAME
-   - Anthropic (Claude): set ANTHROPIC_API_KEY and optional ANTHROPIC_MODEL_NAME
-   - Flow OpenAI (flow-openai): set FLOW_LLM_LITE_HOST, FLOW_LITELLM_CLIENT_ID, FLOW_LITELLM_CLIENT_SECRET, FLOW_LITELLM_SCOPE, optional FLOW_TENANT, FLOW_AGENT, FLOW_LITELLM_MODEL_NAME
+   - OpenAI (`openai`): set `OPENAI_API_KEY` and optional `OPENAI_BASE_URL`, `OPENAI_MODEL_NAME`
+   - Anthropic (`claude`): set `ANTHROPIC_API_KEY` and optional `ANTHROPIC_MODEL_NAME`
+   - Flow OpenAI (`flow-openai`): set `FLOW_LLM_LITE_HOST`, `FLOW_LITELLM_TOKEN_JWT`, and optional `FLOW_TENANT`, `FLOW_AGENT`, `FLOW_LITELLM_MODEL_NAME`
+   - AWS Bedrock (`bedrock`): set `AWS_BEDROCK_REGION`, optional `FLOW_BEDROCK_MODEL_NAME`, `AWS_BEARER_TOKEN_BEDROCK`
+   - OpenRouter (`openrouter`): set `OPENROUTER_API_KEY` and optional `OPENROUTER_MODEL_NAME`
+   - HuggingFace (`huggingface`): set `HF_TOKEN` and optional `HF_MODEL_NAME`
 
 3. Started the local API server:
    ```bash
@@ -35,10 +38,21 @@ The skill is a Claude Code agent skill defined in `skills/bcp-calculator-13d/SKI
 
 1. **Checks the local server** — verifies that `run_api_server.py` is running on `http://127.0.0.1:8000`
 2. **Identifies the stories** — from chat text, a single `.md` file, or a directory of `story-*.md` files
-3. **Calls the bundled script** — `scripts/bcp_calculate_13d.py` submits the story to the local API and polls for results
-4. **Presents the results** — formats the JSON output into Markdown tables with BCP Total, CMS, IMS, and all 13 dimension scores
+3. **Calls the bundled script** — `scripts/bcp_calculate_13d.py` submits the story to the local API with `"version": "13d"` explicitly set and polls for results
+4. **Presents the results** — formats the JSON output into Markdown tables with BCP Total, CMS, IMS, all 13 dimension scores, and any model governance warnings
 
 No authentication token is required — the local API server accepts requests directly without a Bearer token.
+
+## Model Governance (13D)
+
+The skill explicitly pins `"version": "13d"` regardless of the server's `BCP_VERSION` environment variable. Official validated models for `13d` (with `temperature=0`) are:
+
+- `gpt-6-luna` (default — automatically applies `src/bcp/prompts/thirteen/overrides/gpt-6-luna/`)
+- `gemini-3.5-flash-lite`
+- `gemini-3.1-flash-lite`
+- `amazon.nova-lite`
+
+If the server runs a model outside this approved list (or with `temperature != 0`), the calculation still completes and returns `"model_validated": false` along with explicit warnings in `"warnings"` indicating that score variation (CV) may be high.
 
 ## Triggering the Skill
 
@@ -81,10 +95,10 @@ The script supports the following options:
 | `--file` | Path to story `.md` file (extracts title + relevant sections automatically) | — |
 | `--title` | Story title (requires `--description`, mutually exclusive with `--file`) | — |
 | `--description` | Story description (required when `--title` is used) | — |
-| `--id` | Numeric story ID for batch identification | 0 |
+| `--id` | Numeric story ID for batch identification | `0` |
 | `--key` | Traceability key (auto-generated if omitted) | auto |
 | `--base-url` | API base URL | `http://127.0.0.1:8000` |
-| `--provider` | LLM provider to use (`openai`, `claude`, `flow-openai`) | `openai` |
+| `--provider` | LLM provider (`openai`, `claude`, `flow-openai`, `bedrock`, `openrouter`, `huggingface`) | `openai` |
 
 ### Input Format
 
@@ -134,6 +148,10 @@ The script outputs a JSON object with the following structure:
 {
   "bcp_total": 28,
   "story_name": "User Story: Add Payment Method",
+  "version": "13d",
+  "model": "gpt-6-luna",
+  "model_validated": true,
+  "warnings": [],
   "cms": {
     "score": 3,
     "classification": "Meets Basic Standards",
@@ -191,6 +209,10 @@ The script outputs a JSON object with the following structure:
 |-------|-------------|
 | `bcp_total` | Total Business Complexity Points (functional aggregator + NFR) |
 | `story_name` | Name of the user story (first line of content) |
+| `version` | BCP pipeline version executed (`"13d"`) |
+| `model` | LLM model identifier used by the server |
+| `model_validated` | Boolean indicating whether the model and temperature passed `13d` governance checks |
+| `warnings` | List of non-blocking governance warnings (empty when using a validated model with `temperature=0`) |
 | `cms` | Complexity Maturity Score — score (0-5), classification, summary, gaps, and breakdown |
 | `ims` | INVEST Maturity Score — score (0-5), classification, summary, gaps, and breakdown |
 | `functional_dimensions` | Array of 10 functional dimensions (D1-D10), each with id, name, score, summary, items, and reasoning |
@@ -217,9 +239,9 @@ The skill agent handles batches automatically — it processes each story sequen
 
 The script uses an async job model to communicate with the local API server:
 
-1. **Submit** — `POST /calculate` with `{"content": "# Title\n\nDescription...", "provider": "openai"}`
+1. **Submit** — `POST /calculate` with `{"content": "# Title\n\nDescription...", "provider": "openai", "version": "13d"}`
 2. **Poll** — `GET /status/{job_id}` every 3 seconds until status is `completed` or `failed`
-3. **Parse** — extracts BCP total, CMS, IMS, and dimension scores from the result
+3. **Parse** — extracts BCP total, `model`, `model_validated`, `warnings`, CMS, IMS, and dimension scores from the result
 
 If any cells fail, the script automatically retries up to 2 more times (3 total attempts).
 
