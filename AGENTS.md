@@ -2,7 +2,7 @@
 
 ## Project Identity
 
-**bcp-agent** is a Python tool that calculates Business Complexity Points (BCP) for user stories using a 14-cell, 3-wave parallel pipeline with LLM providers. It supports CLI, HTTP API, MCP server, Python SDK, and two Claude Code skills.
+**bcp-agent** is a Python tool that calculates Business Complexity Points (BCP) for user stories across **5 declarative multi-wave pipelines** (`13d` default, `simplified-v2`, `simplified-v1`, `independent`, `fp-snap`) with multiple LLM providers and built-in model governance. It supports CLI, HTTP API, MCP servers (stdio & Streamable HTTP), Python SDK, and two Claude Code skills.
 
 **Language:** Python 3.10+
 **Framework:** LangChain 1.4.x + FastAPI
@@ -41,19 +41,26 @@ bcp-agent/
 ├── src/
 │   ├── main.py                   # CLI implementation
 │   ├── api/                      # FastAPI HTTP API
-│   │   ├── server.py             # App + endpoints (/calculate, /status/{job_id})
+│   │   ├── server.py             # App + endpoints (/, /versions, /calculate, /status/{job_id})
 │   │   └── models.py             # Pydantic models (StoryRequest, JobStatus)
 │   ├── bcp/                      # Core BCP calculator
-│   │   ├── bcp_calculator.py     # 14-cell, 3-wave pipeline orchestrator
+│   │   ├── pipelines.py          # Declarative registry for all 5 BCP versions
+│   │   ├── model_utils.py        # Model parameter handling + validated model governance
+│   │   ├── bcp_calculator.py     # Multi-version wave-based pipeline orchestrator
 │   │   ├── formula_evaluator.py  # Safe AST-based scoring formulas
-│   │   ├── prompt_handler.py     # .md prompt template loading + Jinja2 binding
-│   │   ├── llm_providers.py      # LangChain provider abstraction
+│   │   ├── prompt_handler.py     # .md prompt template loading + overrides + Jinja2 binding
+│   │   ├── llm_providers.py      # LangChain provider abstraction (per-call overrides)
 │   │   ├── simple_llm_provider.py # Default httpx-based provider (OpenAI-compatible)
 │   │   ├── bedrock_provider.py   # Native AWS Bedrock Converse API provider (httpx)
 │   │   ├── logger.py             # Custom logging + StepLogger
-│   │   └── prompts/thirteen/     # 14 prompt templates (.md files)
+│   │   └── prompts/              # 36 .md files across 5 pipelines + overrides/gpt-6-luna/
+│   │       ├── thirteen/         # 13d pipeline prompts + overrides/gpt-6-luna/
+│   │       ├── bcp-simplified-v2/ # simplified-v2 prompts
+│   │       ├── bcp-simplified/   # simplified-v1 prompts
+│   │       ├── bcp-independent/  # independent prompts
+│   │       └── fp-snap/          # fp-snap prompts
 │   └── sdk/                      # Python SDK
-│       └── client.py             # BCPClient class
+│       └── client.py             # BCPClient class (version, model_name, list_versions, compare_versions)
 ├── skills/                       # Claude Code skills
 │   ├── bcp-calculator-13d/       # BCP 13D skill (calls local API)
 │   └── bcp-story-writing-coach/  # Story writing coach skill (reviews stories)
@@ -98,7 +105,13 @@ bcp-agent/
 | OpenRouter | `--provider openrouter` | OpenRouter aggregator (OpenAI-compatible, SimpleLLMProvider) |
 | HuggingFace | `--provider huggingface` | HuggingFace inference router (OpenAI-compatible, SimpleLLMProvider) |
 
-**Recommended model:** `gpt-6-luna` with `temperature=0` (lowest CV across repeated runs).
+**Validated models governance (`temperature=0`):**
+- `13d` (default): `gpt-6-luna` (default, automatically applies `src/bcp/prompts/thirteen/overrides/gpt-6-luna/`), `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `amazon.nova-lite`
+- `simplified-v2`: `mistral-small-2503` (calibrated reference)
+- `simplified-v1`, `independent`, `fp-snap`: `gpt-4o-mini` (calibrated reference)
+- Any model outside the approved list (or with `temperature != 0`) still executes, sets `model_validated: False`, and emits non-blocking governance warnings (`warnings` list; CLI `=== WARNINGS ===`) stating score variation (CV) may be high.
+
+**Version precedence:** explicit argument (`--version` / `version`) > `BCP_VERSION` env var > `13d`.
 
 ### Environment Variables
 
@@ -140,11 +153,14 @@ python run_cli.py path/to/story.md [options]
 
 | Option | Default | Description |
 |--------|---------|-------------|
+| `--version` | `BCP_VERSION` or `13d` | BCP version (`13d`, `simplified-v2`, `simplified-v1`, `independent`, `fp-snap`, or alias) |
+| `--list-versions` | off | Print all 5 supported versions, default models, and validated models, then exit |
+| `--model` | provider default | Override model identifier for this run |
 | `--provider` | `openai` | LLM provider (`openai`, `claude`, `flow-openai`, `bedrock`, `openrouter`, `huggingface`) |
-| `--format` | `json` | Output format (`json` or `text`) |
+| `--format` | `json` | Output format (`json` or `text`; text prints `=== WARNINGS ===` when unvalidated) |
 | `--output-file` | stdout | Path to save results |
 | `--log-level` | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
-| `--max-workers` | `5` | Parallel threads for Wave 1 |
+| `--max-workers` | `5` | Parallel threads per wave |
 | `--help` | — | Show all options |
 
 ### Run the API Server
@@ -164,8 +180,9 @@ API endpoints:
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/` | API info |
-| `POST` | `/calculate` | Submit BCP calculation job (async) |
-| `GET` | `/status/{job_id}` | Poll job status |
+| `GET` | `/versions` | Default version (`13d`) and metadata for all 5 pipelines (`default_model`, `validated_models`) |
+| `POST` | `/calculate` | Submit async BCP calculation job (supports optional `version` and `model_name`) |
+| `GET` | `/status/{job_id}` | Poll job status, governance `warnings`, and result |
 | `GET` | `/docs` | Swagger UI |
 
 ### Run Tests
@@ -191,8 +208,14 @@ python run_comparison.py --stories-dir tests/data --output-dir tests/results --f
 
 ```bash
 python run_mcp.py                         # stdio transport
-python run_mcp_http_server.py --host 0.0.0.0 --port 51617  # HTTP transport
+python run_mcp_http_server.py --host 0.0.0.0 --port 51617  # Streamable HTTP transport (/mcp)
 ```
+
+Both MCP servers expose `list_bcp_versions` and `calculate_bcp` (supporting `version` and `model_name`, plus per-call credential overrides on HTTP). Both validate `version` synchronously, run calculations off the asyncio event loop via `asyncio.to_thread`, and perform **zero `os.environ` mutation** for concurrency safety.
+
+### Python SDK
+
+`BCPClient(log_level="INFO", provider="openai", version=None, model_name=None)` supports `list_versions()`, `calculate(..., version=...)`, `calculate_file(..., version=...)`, `batch_calculate(..., version=...)`, `compare_providers(...)`, and `compare_versions(story_content, versions=...)`.
 
 ### Code Formatting and Linting
 
@@ -204,7 +227,19 @@ mypy src/                                 # type check (python 3.10, strict)
 
 ## Architecture
 
-### BCP Pipeline (14 cells, 3 waves)
+### Multi-Version Declarative Pipelines (`src/bcp/pipelines.py`)
+
+`BCPCalculator` is a declarative DAG/wave orchestrator driven by `PIPELINES` in `src/bcp/pipelines.py`. All 5 supported versions resolve via `resolve_pipeline(version)` with precedence **arg > `BCP_VERSION` > `13d`**:
+
+| Version | Pipeline ID | Cells | Maturity | Default Model | Validated Models |
+|---------|-------------|-------|----------|---------------|------------------|
+| `13d` (default) | `bcp-calculator-13dimensions-v2` | 14 | Yes | `gpt-6-luna` | `gpt-6-luna`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `amazon.nova-lite` |
+| `simplified-v2` | `bcp-calculator-simplified-v2` | 5 | Yes | `mistral-small-2503` | `mistral-small-2503` (reference) |
+| `simplified-v1` | `bcp-calculator-simplified-v1` | 6 | Yes | `gpt-4o-mini` | `gpt-4o-mini` (reference) |
+| `independent` | `bcp-calculator-independent-v1` | 6 | Yes | `gpt-4o-mini` | `gpt-4o-mini` (reference) |
+| `fp-snap` | `bcp-calculator-snap-v1` | 2 | No | `gpt-4o-mini` | `gpt-4o-mini` (reference) |
+
+### Default `13d` Pipeline (14 cells, 3 waves)
 
 ```
 Wave 1 (parallel, ThreadPoolExecutor):
@@ -256,9 +291,10 @@ Scores are computed by `FormulaEvaluator` — a safe AST-based expression evalua
 
 The HTTP API uses an async job model — jobs are stored in an in-memory dict (lost on server restart):
 
-1. `POST /calculate` with `{"content": "# Story Title\n\n...", "provider": "openai"}` → returns `{"job_id": "..."}`
-2. `GET /status/{job_id}` → poll until `status` is `completed` or `failed`
-3. Job states: `pending` → `processing` → `completed` (or `failed`)
+1. `GET /versions` → discover default version (`13d`) and all 5 pipelines with `default_model` and `validated_models`
+2. `POST /calculate` with `{"content": "# Story Title\n\n...", "provider": "openai", "version": "13d", "model_name": "gpt-6-luna"}` → returns `{"job_id": "..."}`
+3. `GET /status/{job_id}` → poll until `status` is `completed` or `failed`; includes top-level `warnings` and `result`
+4. Job states: `pending` → `processing` → `completed` (or `failed`)
 
 ### Result Structure
 
@@ -267,16 +303,21 @@ The HTTP API uses an async job model — jobs are stored in an in-memory dict (l
 ```python
 {
     "story_name": str,           # first line of story content
-    "total_bcp": int|float,      # functional_aggregator + nfr_scoring
-    "breakdown": {               # 11 keys (10 functional + "nfr")
+    "version": str,              # canonical version (e.g., "13d", "fp-snap")
+    "pipeline_id": str,          # e.g., "bcp-calculator-13dimensions-v2"
+    "model": str,                # resolved model identifier
+    "model_validated": bool,     # True only if model is approved & temperature == 0
+    "warnings": list[str],       # non-blocking governance warnings
+    "total_bcp": int|float,      # pipeline score_formula result
+    "breakdown": {               # dimension keys for the active pipeline
         "business_rules": int, "interface_elements": int, ...
         "nfr": int,
     },
-    "maturity": {                # 2 keys
+    "maturity": {                # 2 keys (or {} for fp-snap)
         "complexity": int,       # CMS score
         "invest": int,           # IMS score
     },
-    "cells": {                   # 14 entries, keyed by cell name
+    "cells": {                   # ordered entries keyed by cell name
         "functional_business_rules": {"score": int, "raw_output": {...}},
         ...
     },
@@ -295,7 +336,7 @@ skills/bcp-calculator-13d/
 └── scripts/bcp_calculate_13d.py     # API client (stdlib only)
 ```
 
-The script submits stories via `POST /calculate`, polls `GET /status/{job_id}`, parses results, and retries failed cells up to 2 more times.
+The script submits stories via `POST /calculate` with `"version": "13d"` explicitly set, polls `GET /status/{job_id}`, parses results (including `model`, `model_validated`, and `warnings`), and retries failed cells up to 2 more times.
 
 > **⚠️ Alpha Testing:** Scoring results may vary between runs.
 
@@ -322,7 +363,7 @@ skills/bcp-story-writing-coach/
 
 ### Patterns
 
-- Prompt templates are `.md` files under `src/bcp/prompts/thirteen/` — loaded by `PromptHandler` with Jinja2 variable binding (`{{story.key}}`, `{{story.summary}}`, `{{story.description}}`)
+- Prompt templates are 36 `.md` files under `src/bcp/prompts/` across 5 pipelines (`thirteen/`, `bcp-simplified-v2/`, `bcp-simplified/`, `bcp-independent/`, `fp-snap/`) plus `thirteen/overrides/gpt-6-luna/` — loaded by `PromptHandler` with Jinja2 variable binding (`{{story.key}}`, `{{story.summary}}`, `{{story.description}}`) and automatic model-specific override lookup
 - Scoring formulas are data-driven (defined in `FUNCTIONAL_DIMENSIONS` / `NFR_DIMENSIONS` lists), evaluated by `FormulaEvaluator` — not hardcoded
 - LLM calls go through provider abstraction (`SimpleLLMProvider` is default — httpx-based, omits auth header for placeholder keys to avoid gateway hangs)
 - Wave 1 parallelism via `ThreadPoolExecutor` — control with `--max-workers`
@@ -349,7 +390,7 @@ chore: bump dependencies
 | Location | Purpose |
 |----------|---------|
 | `tests/unit/` | Unit tests (calculator, formula evaluator, providers, prompt handler, formatters) |
-| `tests/integration/` | Integration tests (API server) |
+| `tests/integration/` | Integration tests (API server, MCP stdio & HTTP servers) |
 | `tests/test_bcp_calculator.py` | Calculator tests |
 | `tests/test_providers.py` | Provider tests |
 | `tests/test_sdk.py` | SDK tests |
@@ -374,7 +415,10 @@ Coverage is configured in `.coveragerc` and `pyproject.toml`. Coverage source is
 - **Maturity scores (CMS, IMS) are not part of BCP total** — they are complementary evaluations.
 - **`SimpleLLMProvider` is the default provider** — it uses httpx directly instead of the openai SDK, which avoids compatibility issues with local gateways that hang when receiving `Authorization` headers with placeholder tokens.
 - **The bcp-calculator-13d skill is in alpha** — scoring results may vary between runs.
-- **Prompt templates can have model-specific overrides** — see `src/bcp/prompts/thirteen/overrides/gpt-6-luna/`.
+- **Prompt templates support automatic model-specific overrides** — see `src/bcp/prompts/thirteen/overrides/gpt-6-luna/` (resolved automatically for `gpt-6-luna` and provider-qualified names like `openai/gpt-6-luna`).
+- **1:1 upstream prompt mirror (`src/bcp/prompts/`)** — all 36 `.md` files mirror `flow-tenant-aims-complexity-calculator/src/main/resources/prompts/` via `rsync --delete` (33 active `CellSpec.prompt` templates + 1 model override + 2 unreferenced legacy upstream files: `thirteen/functional/business-rules-version-score-5.md` and `thirteen/functional-scoring.md`). Those 2 legacy files are never loaded at runtime because `src/bcp/pipelines.py` binds explicit template paths rather than globs.
+- **API payload limit and bounded job store** — `POST /calculate` enforces `1 <= len(content) <= 50_000`, and in-memory `jobs` uses thread-safe bounded eviction (`BCP_MAX_JOBS`, default `500`, evicting oldest completed/failed jobs first).
+- **MCP servers never mutate `os.environ`** — `run_mcp.py` and `run_mcp_http_server.py` forward per-call overrides directly to `BCPCalculator` inside `asyncio.to_thread` for concurrency safety.
 
 ## Integration Options
 

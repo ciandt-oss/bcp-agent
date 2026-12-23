@@ -15,7 +15,7 @@ Before using the CLI, make sure you have:
    ```bash
    cp .env.flow.example .env
    ```
-   Then edit the `.env` file to add your API keys for the providers you want to use (OpenAI and/or Anthropic).
+   Then edit the `.env` file to add your API keys for the providers you want to use.
 
 ## Basic Usage
 
@@ -26,7 +26,7 @@ python run_cli.py <story_file> [OPTIONS]
 ```
 
 Where:
-- `<story_file>` is the path to the markdown file containing your user story
+- `<story_file>` is the path to the markdown file containing your user story (optional when using `--list-versions`)
 
 ## Options
 
@@ -34,20 +34,56 @@ The CLI supports the following options:
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `--log-level` | Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL) | INFO |
+| `--version` | BCP calculation version (`13d`, `simplified-v2`, `simplified-v1`, `independent`, `fp-snap`, or alias) | `BCP_VERSION` env or `13d` |
+| `--list-versions` | List all supported BCP versions, default models, and validated models, then exit | off |
+| `--model` | Override the LLM model name for this run | Provider default |
+| `--provider` | LLM provider to use (`openai`, `claude`, `flow-openai`, `bedrock`, `openrouter`, `huggingface`) | `openai` |
+| `--format` | Output format (`text` or `json`) | `json` |
 | `--output-file` | Path to save the output results | None (print to stdout) |
-| `--provider` | LLM provider to use (openai, claude, flow-openai, bedrock, openrouter, huggingface) | openai |
-| `--max-workers` | Maximum parallel threads per wave | 5 |
-| `--format` | Output format (text or json) | json |
+| `--max-workers` | Maximum parallel threads per wave | `5` |
+| `--log-level` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) | `INFO` |
+
+## BCP Versions & Precedence
+
+The calculator supports 5 BCP pipeline versions. Version selection follows strict precedence:
+
+**`--version` CLI argument > `BCP_VERSION` environment variable > `13d` (default)**
+
+| Version | Pipeline ID | Cells | Maturity | Default / Reference Model | Validated Models (`temperature=0`) |
+|---------|-------------|-------|----------|---------------------------|------------------------------------|
+| `13d` (default) | `bcp-calculator-13dimensions-v2` | 14 | Yes (CMS, IMS) | `gpt-6-luna` | `gpt-6-luna`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `amazon.nova-lite` |
+| `simplified-v2` | `bcp-calculator-simplified-v2` | 5 | Yes (CMS, IMS) | `mistral-small-2503` | `mistral-small-2503` (calibrated reference) |
+| `simplified-v1` | `bcp-calculator-simplified-v1` | 6 | Yes (CMS, IMS) | `gpt-4o-mini` | `gpt-4o-mini` (calibrated reference) |
+| `independent` | `bcp-calculator-independent-v1` | 6 | Yes (CMS, IMS) | `gpt-4o-mini` | `gpt-4o-mini` (calibrated reference) |
+| `fp-snap` | `bcp-calculator-snap-v1` | 2 | No | `gpt-4o-mini` | `gpt-4o-mini` (calibrated reference) |
+
+## Model Governance & Warnings
+
+- **Automatic prompt overrides**: When running `13d` with `gpt-6-luna` (including provider-qualified names like `openai/gpt-6-luna`), `PromptHandler` automatically resolves `src/bcp/prompts/thirteen/overrides/gpt-6-luna/` templates.
+- **Non-blocking governance warnings**: Running any model outside the approved list for the chosen version — or running with `temperature != 0` — **still executes**, sets `"model_validated": false`, populates `"warnings"` in the JSON output, logs a warning, and prints a `=== WARNINGS ===` block in text output indicating that the model is not validated and score variation (CV) may be high.
 
 ## Examples
 
-### Basic Example
+### List Supported Versions
 
-Process a user story with the default provider (OpenAI):
+```bash
+python run_cli.py --list-versions
+```
+
+### Basic Example (Default `13d` Version)
+
+Process a user story with the default provider (`openai`) and default version (`13d`):
 
 ```bash
 python run_cli.py tests/data/story1.md
+```
+
+### Select a Specific BCP Version and Model
+
+```bash
+python run_cli.py tests/data/story1.md --version simplified-v2 --model mistral-small-2503
+python run_cli.py tests/data/story1.md --version fp-snap --model gpt-4o-mini
+python run_cli.py tests/data/story1.md --version 13d --model gemini-3.5-flash-lite
 ```
 
 ### Using Different Providers
@@ -88,26 +124,32 @@ python run_cli.py tests/data/story1.md --log-level DEBUG
 
 ### Complete Example
 
-Process a story with Claude, save as text with detailed logs:
+Process a story with Claude on `13d`, save as text with detailed logs:
 
 ```bash
-python run_cli.py tests/data/story1.md --provider claude --format text --output-file claude_results.txt --log-level DEBUG
+python run_cli.py tests/data/story1.md --provider claude --version 13d --format text --output-file claude_results.txt --log-level DEBUG
 ```
 
 ## Understanding the Output
 
 The output includes:
 
-- **BCP Total**: Sum of all functional dimension scores + NFR score
-- **Breakdown**: Individual scores for all 11 dimensions (10 functional + 1 NFR)
-- **Maturity**: Complexity Maturity Score (CMS) and INVEST Maturity Score (IMS)
-- **Cells**: Detailed results from each of the 14 pipeline cells
+- **Version & Model Governance**: `version`, `pipeline_id`, `model`, `model_validated`, and `warnings`
+- **BCP Total**: Pipeline total score (for `13d`: functional aggregator + NFR score)
+- **Breakdown**: Individual dimension scores for the active version
+- **Maturity**: Complexity Maturity Score (CMS) and INVEST Maturity Score (IMS) when supported by the version (`{}` for `fp-snap`)
+- **Cells**: Detailed results from each pipeline cell
 
 ### Sample JSON Output
 
 ```json
 {
   "story_name": "User Story: Add Payment Method",
+  "version": "13d",
+  "pipeline_id": "bcp-calculator-13dimensions-v2",
+  "model": "gpt-6-luna",
+  "model_validated": true,
+  "warnings": [],
   "total_bcp": 28,
   "breakdown": {
     "business_rules": 7,
@@ -147,9 +189,16 @@ The output includes:
 
 ### Sample Text Output
 
+When an unvalidated model is used, the text formatter includes a `=== WARNINGS ===` section:
+
 ```
-=== BCP 13 DIMENSIONS — RESULTS ===
+=== BCP RESULTS (13d) ===
 Story: User Story: Add Payment Method
+Pipeline: bcp-calculator-13dimensions-v2
+Model: claude-sonnet-4-6 (validated=False)
+
+=== WARNINGS ===
+  - Model 'claude-sonnet-4-6' is not validated for BCP version '13d' (bcp-calculator-13dimensions-v2). Score variation (CV) may be high. Approved validated models: gpt-6-luna, gemini-3.5-flash-lite, gemini-3.1-flash-lite, amazon.nova-lite.
 
 === DIMENSION BREAKDOWN ===
   business_rules: 7
@@ -196,10 +245,13 @@ Story: User Story: Add Payment Method
    - Ensure the appropriate API keys are properly set in `.env`
    - Check that you have access to the LLM provider you're trying to use
 
-2. **File Path Errors**:
+2. **Unsupported Version Errors**:
+   - Run `python run_cli.py --list-versions` to verify supported version names and aliases
+
+3. **File Path Errors**:
    - Use absolute paths if experiencing issues with relative paths
    - Ensure the story file exists and has the correct permissions
 
-3. **Provider Issues**:
+4. **Provider Issues**:
    - If a provider is not working, try switching to a different provider
    - Check the API key and network connection

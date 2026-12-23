@@ -2,30 +2,236 @@
 """
 BCP Calculator - Standalone MCP HTTP Server
 
-Runs the MCP server using Streamable HTTP transport without changing existing API capabilities.
+Runs the MCP server using Streamable HTTP transport without mutating process environment variables.
 """
 
 import argparse
+import asyncio
 import logging
 import os
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from dotenv import load_dotenv
 from mcp.server.mcpserver import MCPServer
 
 from src.bcp.bcp_calculator import BCPCalculator
 from src.bcp.logger import setup_logger
+from src.bcp.pipelines import DEFAULT_VERSION, list_pipelines, resolve_pipeline
+
+default_logger = setup_logger(logging.INFO)
 
 
 def parse_arguments() -> argparse.Namespace:
+    """Parse CLI arguments for the standalone MCP HTTP server."""
     parser = argparse.ArgumentParser(description="Start the BCP MCP HTTP server.")
-    parser.add_argument("--host", type=str, default=os.environ.get("MCP_HTTP_HOST", "0.0.0.0"), help="Host to bind the MCP server (default: 0.0.0.0)")
-    parser.add_argument("--port", type=int, default=int(os.environ.get("MCP_HTTP_PORT", "51617")), help="Port to bind the MCP server (default: 51617)")
-    parser.add_argument("--allowed-origins", type=str, default=os.environ.get("MCP_ALLOWED_ORIGINS", "*"), help="Comma-separated list of allowed origins for CORS (default: *)")
+    parser.add_argument(
+        "--host",
+        type=str,
+        default=os.environ.get("MCP_HTTP_HOST", "0.0.0.0"),
+        help="Host to bind the MCP server (default: 0.0.0.0)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("MCP_HTTP_PORT", "51617")),
+        help="Port to bind the MCP server (default: 51617)",
+    )
+    parser.add_argument(
+        "--allowed-origins",
+        type=str,
+        default=os.environ.get("MCP_ALLOWED_ORIGINS", "*"),
+        help="Comma-separated list of allowed origins for CORS (default: *)",
+    )
     return parser.parse_args()
 
 
+def _build_calculator_overrides(
+    effective_provider: str,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+    flow_client_secret: Optional[str] = None,
+    flow_base_url: Optional[str] = None,
+    flow_tenant: Optional[str] = None,
+    flow_agent: Optional[str] = None,
+) -> Dict[str, Optional[str]]:
+    resolved_api_key = api_key
+    resolved_base_url: Optional[str] = None
+    resolved_region: Optional[str] = None
+    resolved_flow_tenant: Optional[str] = None
+    resolved_flow_agent: Optional[str] = None
+
+    if effective_provider == "bedrock":
+        if flow_base_url:
+            resolved_region = flow_base_url
+    elif effective_provider == "flow-openai":
+        if flow_base_url:
+            resolved_base_url = flow_base_url
+        if flow_tenant:
+            resolved_flow_tenant = flow_tenant
+        if flow_agent:
+            resolved_flow_agent = flow_agent
+        if not resolved_api_key and flow_client_secret:
+            resolved_api_key = flow_client_secret
+
+    return {
+        "model_name": model_name,
+        "api_key": resolved_api_key,
+        "base_url": resolved_base_url,
+        "flow_tenant": resolved_flow_tenant,
+        "flow_agent": resolved_flow_agent,
+        "region": resolved_region,
+    }
+
+
+def _run_http_calculation(
+    logger: logging.Logger,
+    story_content: str,
+    effective_provider: str,
+    version: Optional[str],
+    overrides: Dict[str, Optional[str]],
+) -> Dict[str, Any]:
+    calculator = BCPCalculator(
+        logger,
+        provider_name=effective_provider,
+        version=version,
+        model_name=overrides["model_name"],
+        api_key=overrides["api_key"],
+        base_url=overrides["base_url"],
+        flow_tenant=overrides["flow_tenant"],
+        flow_agent=overrides["flow_agent"],
+        region=overrides["region"],
+    )
+    return calculator.calculate_bcp(story_content)
+
+
+async def list_bcp_versions() -> Dict[str, Any]:
+    """List supported BCP pipeline versions, default version, and validated models."""
+    return {
+        "default": DEFAULT_VERSION,
+        "versions": list_pipelines(),
+    }
+
+
+async def _execute_calculate_bcp(
+    logger: logging.Logger,
+    story_content: str,
+    provider: Optional[str] = None,
+    version: Optional[str] = None,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+    flow_client_id: Optional[str] = None,
+    flow_client_secret: Optional[str] = None,
+    flow_base_url: Optional[str] = None,
+    flow_tenant: Optional[str] = None,
+    flow_agent: Optional[str] = None,
+) -> Dict[str, Any]:
+    del flow_client_id
+    resolve_pipeline(version)
+    effective_provider = (provider or os.environ.get("BCP_PROVIDER") or "openai").lower()
+    overrides = _build_calculator_overrides(
+        effective_provider=effective_provider,
+        api_key=api_key,
+        model_name=model_name,
+        flow_client_secret=flow_client_secret,
+        flow_base_url=flow_base_url,
+        flow_tenant=flow_tenant,
+        flow_agent=flow_agent,
+    )
+    result = await asyncio.to_thread(
+        _run_http_calculation,
+        logger,
+        story_content,
+        effective_provider,
+        version,
+        overrides,
+    )
+    return {"result": result}
+
+
+async def calculate_bcp(
+    story_content: str,
+    provider: Optional[str] = None,
+    version: Optional[str] = None,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+    flow_client_id: Optional[str] = None,
+    flow_client_secret: Optional[str] = None,
+    flow_base_url: Optional[str] = None,
+    flow_tenant: Optional[str] = None,
+    flow_agent: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Calculate BCP via MCP HTTP tool without mutating process environment variables."""
+    return await _execute_calculate_bcp(
+        logger=default_logger,
+        story_content=story_content,
+        provider=provider,
+        version=version,
+        api_key=api_key,
+        model_name=model_name,
+        flow_client_id=flow_client_id,
+        flow_client_secret=flow_client_secret,
+        flow_base_url=flow_base_url,
+        flow_tenant=flow_tenant,
+        flow_agent=flow_agent,
+    )
+
+
+def create_mcp_server(logger: Optional[logging.Logger] = None) -> MCPServer:
+    """Create and configure the MCPServer instance with BCP tools."""
+    server_logger = logger or default_logger
+    mcp = MCPServer("bcp-calculator-mcp")
+
+    @mcp.tool(name="list_bcp_versions")
+    async def list_bcp_versions_tool() -> Dict[str, Any]:
+        """List supported BCP pipeline versions, default version, and validated models."""
+        return await list_bcp_versions()
+
+    @mcp.tool(name="calculate_bcp")
+    async def calculate_bcp_tool(
+        story_content: str,
+        provider: Optional[str] = None,
+        version: Optional[str] = None,
+        api_key: Optional[str] = None,
+        model_name: Optional[str] = None,
+        flow_client_id: Optional[str] = None,
+        flow_client_secret: Optional[str] = None,
+        flow_base_url: Optional[str] = None,
+        flow_tenant: Optional[str] = None,
+        flow_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Calculate BCP via MCP tool.
+
+        Args:
+            story_content: User story content.
+            provider: Optional provider (openai, claude, flow-openai, bedrock, openrouter, huggingface).
+            version: Optional BCP version (13d, simplified-v2, simplified-v1, independent, fp-snap).
+            api_key: Optional provider API key override for this call.
+            model_name: Optional model name override for this call.
+            flow_client_id: Optional Flow client ID (retained for backward compatibility).
+            flow_client_secret: Optional Flow JWT/secret fallback when api_key is omitted.
+            flow_base_url: Optional base URL override (for flow-openai) or region override (for bedrock).
+            flow_tenant: Optional Flow tenant override for this call.
+            flow_agent: Optional Flow agent override for this call.
+        """
+        return await _execute_calculate_bcp(
+            logger=server_logger,
+            story_content=story_content,
+            provider=provider,
+            version=version,
+            api_key=api_key,
+            model_name=model_name,
+            flow_client_id=flow_client_id,
+            flow_client_secret=flow_client_secret,
+            flow_base_url=flow_base_url,
+            flow_tenant=flow_tenant,
+            flow_agent=flow_agent,
+        )
+
+    return mcp
+
+
 def main() -> None:
+    """Start the standalone MCP HTTP server using Streamable HTTP transport."""
     load_dotenv()
     args = parse_arguments()
 
@@ -33,85 +239,7 @@ def main() -> None:
     logger.info(f"Starting MCP HTTP Server on {args.host}:{args.port}")
     logger.info(f"Allowed origins: {args.allowed_origins}")
 
-    mcp = MCPServer("bcp-calculator-mcp")
-
-    def apply_provider_overrides(
-        provider: str | None,
-        api_key: str | None = None,
-        model_name: str | None = None,
-        flow_client_id: str | None = None,
-        flow_client_secret: str | None = None,
-        flow_base_url: str | None = None,
-        flow_tenant: str | None = None,
-        flow_agent: str | None = None,
-    ) -> None:
-        """Apply provider-related overrides by setting environment variables."""
-        p = (provider or os.environ.get("BCP_PROVIDER") or "openai").lower()
-        if p == "openai":
-            if api_key:
-                os.environ["OPENAI_API_KEY"] = api_key
-            if model_name:
-                os.environ["OPENAI_MODEL_NAME"] = model_name
-        elif p == "claude":
-            if api_key:
-                os.environ["ANTHROPIC_API_KEY"] = api_key
-            if model_name:
-                os.environ["ANTHROPIC_MODEL_NAME"] = model_name
-        elif p == "flow-openai":
-            if flow_client_id:
-                os.environ["FLOW_CLIENT_ID"] = flow_client_id
-            if flow_client_secret:
-                os.environ["FLOW_CLIENT_SECRET"] = flow_client_secret
-            if flow_base_url:
-                os.environ["FLOW_BASE_URL"] = flow_base_url
-            if flow_tenant:
-                os.environ["FLOW_TENANT"] = flow_tenant
-            if flow_agent:
-                os.environ["FLOW_AGENT"] = flow_agent
-            if model_name:
-                os.environ["FLOW_MODEL_NAME"] = model_name
-        elif p == "bedrock":
-            if flow_base_url:
-                os.environ["AWS_BEDROCK_REGION"] = flow_base_url
-            if model_name:
-                os.environ["FLOW_BEDROCK_MODEL_NAME"] = model_name
-        elif p == "openrouter":
-            if api_key:
-                os.environ["OPENROUTER_API_KEY"] = api_key
-            if model_name:
-                os.environ["OPENROUTER_MODEL_NAME"] = model_name
-        elif p == "huggingface":
-            if api_key:
-                os.environ["HF_TOKEN"] = api_key
-            if model_name:
-                os.environ["HF_MODEL_NAME"] = model_name
-
-    @mcp.tool()
-    async def calculate_bcp(
-        story_content: str,
-        provider: str | None = None,
-        api_key: str | None = None,
-        model_name: str | None = None,
-        flow_client_id: str | None = None,
-        flow_client_secret: str | None = None,
-        flow_base_url: str | None = None,
-        flow_tenant: str | None = None,
-        flow_agent: str | None = None,
-    ) -> dict:
-        """Calculate BCP via MCP tool.
-        - provider: optional. If not provided, defaults to env BCP_PROVIDER or 'openai'.
-          Supported: openai, claude, flow-openai, bedrock, openrouter, huggingface.
-        - api_key: optional provider API key override.
-        - model_name: optional model name override for the selected provider.
-        - flow_*: optional Flow overrides if provider is flow-openai or bedrock.
-        """
-        effective_provider = (provider or os.environ.get("BCP_PROVIDER") or "openai").lower()
-        apply_provider_overrides(effective_provider, api_key, model_name, flow_client_id, flow_client_secret, flow_base_url, flow_tenant, flow_agent)
-        calculator = BCPCalculator(logger, provider_name=effective_provider)
-        result = calculator.calculate_bcp(story_content)
-        return {"result": result}
-
-    # Run using streamable HTTP transport
+    mcp = create_mcp_server(logger)
     mcp.run(
         transport="streamable-http",
         host=args.host,

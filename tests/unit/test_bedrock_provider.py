@@ -1,8 +1,9 @@
 """Unit tests for BedrockProvider."""
 
 import logging
+from unittest.mock import MagicMock, patch
+
 import pytest
-from unittest.mock import patch, MagicMock
 
 from bcp.bedrock_provider import BedrockProvider
 from bcp.logger import setup_logger
@@ -75,9 +76,7 @@ def test_bedrock_invoke_calls_correct_url(mock_post, logger, monkeypatch):
 def test_bedrock_invoke_uses_bearer_token(mock_post, logger, monkeypatch):
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-bearer-token")
     mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "output": {"message": {"content": [{"text": "Response"}]}}
-    }
+    mock_response.json.return_value = {"output": {"message": {"content": [{"text": "Response"}]}}}
     mock_response.raise_for_status = MagicMock()
     mock_post.return_value = mock_response
 
@@ -93,13 +92,13 @@ def test_bedrock_invoke_uses_bearer_token(mock_post, logger, monkeypatch):
 def test_bedrock_invoke_converse_request_format(mock_post, logger, monkeypatch):
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-token")
     mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "output": {"message": {"content": [{"text": "Response"}]}}
-    }
+    mock_response.json.return_value = {"output": {"message": {"content": [{"text": "Response"}]}}}
     mock_response.raise_for_status = MagicMock()
     mock_post.return_value = mock_response
 
-    provider = BedrockProvider(logger, model_name="anthropic.claude-sonnet-4-6", temperature=0, max_tokens=2048)
+    provider = BedrockProvider(
+        logger, model_name="anthropic.claude-sonnet-4-6", temperature=0, max_tokens=2048
+    )
     provider.invoke("Tell me a joke")
 
     call_args = mock_post.call_args
@@ -129,10 +128,14 @@ def test_bedrock_invoke_parses_multiple_content_blocks(mock_post, logger, monkey
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-token")
     mock_response = MagicMock()
     mock_response.json.return_value = {
-        "output": {"message": {"content": [
-            {"text": "Part 1 "},
-            {"text": "Part 2"},
-        ]}}
+        "output": {
+            "message": {
+                "content": [
+                    {"text": "Part 1 "},
+                    {"text": "Part 2"},
+                ]
+            }
+        }
     }
     mock_response.raise_for_status = MagicMock()
     mock_post.return_value = mock_response
@@ -146,9 +149,7 @@ def test_bedrock_invoke_parses_multiple_content_blocks(mock_post, logger, monkey
 def test_bedrock_invoke_raises_on_empty_content(mock_post, logger, monkeypatch):
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-token")
     mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "output": {"message": {"content": []}}
-    }
+    mock_response.json.return_value = {"output": {"message": {"content": []}}}
     mock_response.raise_for_status = MagicMock()
     mock_post.return_value = mock_response
 
@@ -172,13 +173,12 @@ def test_bedrock_invoke_raises_on_missing_content_key(mock_post, logger, monkeyp
 
 # --- Reasoning model temperature handling ---
 
+
 @patch("bcp.bedrock_provider.httpx.post")
 def test_bedrock_invoke_omits_temperature_for_gpt6(mock_post, logger, monkeypatch):
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-token")
     mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "output": {"message": {"content": [{"text": "Response"}]}}
-    }
+    mock_response.json.return_value = {"output": {"message": {"content": [{"text": "Response"}]}}}
     mock_response.raise_for_status = MagicMock()
     mock_post.return_value = mock_response
 
@@ -194,9 +194,7 @@ def test_bedrock_invoke_omits_temperature_for_gpt6(mock_post, logger, monkeypatc
 def test_bedrock_invoke_includes_temperature_for_claude(mock_post, logger, monkeypatch):
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-token")
     mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "output": {"message": {"content": [{"text": "Response"}]}}
-    }
+    mock_response.json.return_value = {"output": {"message": {"content": [{"text": "Response"}]}}}
     mock_response.raise_for_status = MagicMock()
     mock_post.return_value = mock_response
 
@@ -213,9 +211,7 @@ def test_bedrock_invoke_reasoning_model_sends_additional_fields(mock_post, logge
     """Reasoning models should pass reasoning_effort='none' via additionalModelRequestFields."""
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-token")
     mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "output": {"message": {"content": [{"text": "Response"}]}}
-    }
+    mock_response.json.return_value = {"output": {"message": {"content": [{"text": "Response"}]}}}
     mock_response.raise_for_status = MagicMock()
     mock_post.return_value = mock_response
 
@@ -231,9 +227,7 @@ def test_bedrock_invoke_non_reasoning_no_additional_fields(mock_post, logger, mo
     """Non-reasoning models should NOT send additionalModelRequestFields."""
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-token")
     mock_response = MagicMock()
-    mock_response.json.return_value = {
-        "output": {"message": {"content": [{"text": "Response"}]}}
-    }
+    mock_response.json.return_value = {"output": {"message": {"content": [{"text": "Response"}]}}}
     mock_response.raise_for_status = MagicMock()
     mock_post.return_value = mock_response
 
@@ -242,3 +236,31 @@ def test_bedrock_invoke_non_reasoning_no_additional_fields(mock_post, logger, mo
 
     payload = mock_post.call_args[1]["json"]
     assert "additionalModelRequestFields" not in payload
+
+
+@patch("bcp.bedrock_provider.httpx.post")
+def test_bedrock_invoke_raises_on_non_text_blocks_and_http_errors(mock_post, logger, monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-token")
+    non_text_response = MagicMock()
+    non_text_response.json.return_value = {"output": {"message": {"content": [{"image": "..."}]}}}
+    non_text_response.raise_for_status = MagicMock()
+    mock_post.return_value = non_text_response
+
+    provider = BedrockProvider(logger)
+    with pytest.raises(ValueError, match="No text content found"):
+        provider.invoke("Hello")
+
+    http_err = httpx.HTTPStatusError(
+        "500",
+        request=MagicMock(),
+        response=MagicMock(status_code=500, text="Internal error"),
+    )
+    mock_post.side_effect = http_err
+    with pytest.raises(httpx.HTTPStatusError):
+        provider.invoke("Hello")
+
+    mock_post.side_effect = httpx.ReadTimeout("timeout")
+    with pytest.raises(httpx.ReadTimeout):
+        provider.invoke("Hello")

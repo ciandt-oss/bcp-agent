@@ -39,7 +39,14 @@ STATUS_PATH = "/status/"
 POLL_INTERVAL = 3  # seconds between status polls
 POLL_TIMEOUT = 300  # max seconds to wait for job completion
 
-ALLOWED_PROVIDERS = ["openai", "claude", "flow-openai"]
+ALLOWED_PROVIDERS = [
+    "openai",
+    "claude",
+    "flow-openai",
+    "bedrock",
+    "openrouter",
+    "huggingface",
+]
 MAX_RETRIES = 2  # Up to 2 retries (3 total attempts) for failed cells
 
 SECTIONS_TO_EXTRACT = [
@@ -56,10 +63,25 @@ FUNCTIONAL_DIMENSIONS = [
     ("functional_interface_elements", "D2", "Interface Elements", "dimension_interface_elements"),
     ("functional_boundaries", "D3", "Boundaries", "dimension_boundaries"),
     ("functional_roles_permissions", "D4", "Roles & Permissions", "dimension_roles_permissions"),
-    ("functional_solution_variabilities", "D5", "Solution Variabilities", "dimension_solution_variabilities"),
+    (
+        "functional_solution_variabilities",
+        "D5",
+        "Solution Variabilities",
+        "dimension_solution_variabilities",
+    ),
     ("functional_domain_entities", "D6", "Domain Entities", "dimension_domain_entities"),
-    ("functional_new_domain_entities", "D7", "New Domain Entities", "dimension_new_domain_entities"),
-    ("functional_background_processes", "D8", "Background Processes", "dimension_background_processes"),
+    (
+        "functional_new_domain_entities",
+        "D7",
+        "New Domain Entities",
+        "dimension_new_domain_entities",
+    ),
+    (
+        "functional_background_processes",
+        "D8",
+        "Background Processes",
+        "dimension_background_processes",
+    ),
     ("functional_notifications", "D9", "Notifications", "dimension_notifications"),
     ("functional_audits", "D10", "Audits", "dimension_audits"),
 ]
@@ -98,7 +120,7 @@ def _extract_title(content: str) -> str:
     if fm_match:
         return fm_match.group(1).strip()
 
-    h1_match = re.search(r'^#\s+(.+)$', content, re.MULTILINE)
+    h1_match = re.search(r"^#\s+(.+)$", content, re.MULTILINE)
     if h1_match:
         return h1_match.group(1).strip()
 
@@ -110,19 +132,20 @@ def _extract_sections(content: str) -> str:
     Extracts h2-level sections by name. Each extracted section includes all
     content until the next h2 (subsections h3/h4 are included).
     """
-    blocks = re.split(r'^## ', content, flags=re.MULTILINE)
+    blocks = re.split(r"^## ", content, flags=re.MULTILINE)
 
     collected = []
     for block in blocks:
         if not block.strip():
             continue
-        first_line_end = block.index('\n') if '\n' in block else len(block)
+        first_line_end = block.index("\n") if "\n" in block else len(block)
         heading = block[:first_line_end].strip()
         body = block[first_line_end:].strip()
 
         normalized = _normalize(heading)
-        if any(_normalize(s) in normalized or normalized in _normalize(s)
-               for s in SECTIONS_TO_EXTRACT):
+        if any(
+            _normalize(s) in normalized or normalized in _normalize(s) for s in SECTIONS_TO_EXTRACT
+        ):
             collected.append(f"## {heading}\n\n{body}")
 
     return "\n\n---\n\n".join(collected)
@@ -144,12 +167,19 @@ def _extract_key(content: str, path: str) -> str:
 def _normalize(text: str) -> str:
     """Lowercase + remove accents for fuzzy matching."""
     replacements = {
-        'á': 'a', 'à': 'a', 'ã': 'a', 'â': 'a',
-        'é': 'e', 'ê': 'e',
-        'í': 'i',
-        'ó': 'o', 'õ': 'o', 'ô': 'o',
-        'ú': 'u', 'ü': 'u',
-        'ç': 'c',
+        "á": "a",
+        "à": "a",
+        "ã": "a",
+        "â": "a",
+        "é": "e",
+        "ê": "e",
+        "í": "i",
+        "ó": "o",
+        "õ": "o",
+        "ô": "o",
+        "ú": "u",
+        "ü": "u",
+        "ç": "c",
     }
     result = text.lower()
     for accented, plain in replacements.items():
@@ -162,14 +192,22 @@ def _normalize(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _submit_job(base_url: str, content: str, provider: str) -> dict:
-    """POST /calculate to submit a BCP calculation job. Returns {"job_id": ...} or error."""
+def _submit_job(
+    base_url: str,
+    content: str,
+    provider: str,
+    model_name: str | None = None,
+) -> dict:
+    """POST /calculate to submit a 13d BCP calculation job. Returns {"job_id": ...} or error."""
     url = base_url.rstrip("/") + CALCULATE_PATH
 
-    body = {
+    body: dict[str, str] = {
         "content": content,
         "provider": provider,
+        "version": "13d",
     }
+    if model_name:
+        body["model_name"] = model_name
     payload = json.dumps(body).encode("utf-8")
 
     req = urllib.request.Request(
@@ -216,16 +254,29 @@ def _wait_for_result(base_url: str, job_id: str) -> dict:
 
         status = status_resp.get("status", "")
         if status == "completed":
-            return status_resp.get("result", {})
+            result = status_resp.get("result", {})
+            if (
+                isinstance(result, dict)
+                and "warnings" not in result
+                and status_resp.get("warnings")
+            ):
+                result = {**result, "warnings": status_resp["warnings"]}
+            return result
         if status == "failed":
-            return {"error": True, "status_code": None,
-                    "message": status_resp.get("error", "Job failed")}
+            return {
+                "error": True,
+                "status_code": None,
+                "message": status_resp.get("error", "Job failed"),
+            }
 
         time.sleep(POLL_INTERVAL)
         elapsed += POLL_INTERVAL
 
-    return {"error": True, "status_code": None,
-            "message": f"Job timed out after {POLL_TIMEOUT}s (job_id={job_id})"}
+    return {
+        "error": True,
+        "status_code": None,
+        "message": f"Job timed out after {POLL_TIMEOUT}s (job_id={job_id})",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -256,23 +307,29 @@ def _parse_functional_dimensions(cells: dict) -> list:
         raw = _get_cell_raw_output(cells, cell_name)
         cell = _get_cell(cells, cell_name)
         if raw:
-            dimensions.append({
-                "id": dim_id,
-                "name": display_name,
-                "score": cell.get("score", 0),
-                "summary": raw.get("summary", ""),
-                "items": raw.get("items", []),
-                "reasoning": raw.get("reasoning", ""),
-            })
+            dimensions.append(
+                {
+                    "id": dim_id,
+                    "name": display_name,
+                    "score": cell.get("score", 0),
+                    "summary": raw.get("summary", ""),
+                    "items": raw.get("items", []),
+                    "reasoning": raw.get("reasoning", ""),
+                }
+            )
         else:
-            dimensions.append({
-                "id": dim_id,
-                "name": display_name,
-                "score": None,
-                "summary": "⚠️ FAILED" if cell and cell.get("raw_output", {}).get("error") else "N/A",
-                "items": [],
-                "reasoning": "",
-            })
+            dimensions.append(
+                {
+                    "id": dim_id,
+                    "name": display_name,
+                    "score": None,
+                    "summary": (
+                        "⚠️ FAILED" if cell and cell.get("raw_output", {}).get("error") else "N/A"
+                    ),
+                    "items": [],
+                    "reasoning": "",
+                }
+            )
     return dimensions
 
 
@@ -286,8 +343,11 @@ def _parse_nfr_dimensions(cells: dict) -> list:
     if not raw:
         return [
             {
-                "id": dim_id, "name": display_name, "score": None,
-                "summary": "⚠️ FAILED", "detailed_explanation": "",
+                "id": dim_id,
+                "name": display_name,
+                "score": None,
+                "summary": "⚠️ FAILED",
+                "detailed_explanation": "",
             }
             for _, dim_id, display_name in NFR_DIMENSIONS
         ]
@@ -308,13 +368,15 @@ def _parse_nfr_dimensions(cells: dict) -> list:
         detail = details.get(detail_key, {})
         summary = detail.get("assessment", raw.get("summary", ""))
         detailed_explanation = detail.get("detailed_explanation", "")
-        dimensions.append({
-            "id": dim_id,
-            "name": display_name,
-            "score": score,
-            "summary": summary,
-            "detailed_explanation": detailed_explanation,
-        })
+        dimensions.append(
+            {
+                "id": dim_id,
+                "name": display_name,
+                "score": score,
+                "summary": summary,
+                "detailed_explanation": detailed_explanation,
+            }
+        )
 
     return dimensions
 
@@ -373,6 +435,9 @@ def _parse_response(api_result: dict) -> dict:
     result = {
         "bcp_total": api_result.get("total_bcp", 0),
         "story_name": api_result.get("story_name", ""),
+        "model": api_result.get("model", ""),
+        "model_validated": api_result.get("model_validated", True),
+        "warnings": api_result.get("warnings", []),
         "cms": _parse_maturity(cells, "complexity_maturity", "complexity_breakdown"),
         "ims": _parse_maturity(cells, "invest_maturity", "invest_breakdown"),
         "functional_dimensions": _parse_functional_dimensions(cells),
@@ -392,25 +457,27 @@ def _parse_response(api_result: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def calculate_bcp_13d(content: str, provider: str = "openai",
-                      base_url: str = DEFAULT_BASE_URL) -> dict:
+def calculate_bcp_13d(
+    content: str,
+    provider: str = "openai",
+    base_url: str = DEFAULT_BASE_URL,
+    model_name: str | None = None,
+) -> dict:
     """
     Submit a BCP calculation job to the local API server, poll for the result,
     and parse the response. Retries up to MAX_RETRIES times if any cells fail.
     """
-    api_result = _submit_and_wait(content, provider, base_url)
+    api_result = _submit_and_wait(content, provider, base_url, model_name=model_name)
 
-    # HTTP-level error — no retry
     if api_result.get("error"):
         return api_result
 
     result = _parse_response(api_result)
 
-    # Retry logic for failed cells
     if result["has_failures"]:
         for attempt in range(1, MAX_RETRIES + 1):
-            time.sleep(2)  # Brief pause before retry
-            api_result = _submit_and_wait(content, provider, base_url)
+            time.sleep(2)
+            api_result = _submit_and_wait(content, provider, base_url, model_name=model_name)
 
             if api_result.get("error"):
                 return api_result
@@ -420,7 +487,6 @@ def calculate_bcp_13d(content: str, provider: str = "openai",
             if not result["has_failures"]:
                 break
 
-        # After all retries, add error message if still failing
         if result["has_failures"]:
             count = len(result["failed_cells"])
             cells_str = ", ".join(result["failed_cells"])
@@ -432,17 +498,21 @@ def calculate_bcp_13d(content: str, provider: str = "openai",
     return result
 
 
-def _submit_and_wait(content: str, provider: str, base_url: str) -> dict:
+def _submit_and_wait(
+    content: str,
+    provider: str,
+    base_url: str,
+    model_name: str | None = None,
+) -> dict:
     """Submit a job and wait for the result."""
-    submit_resp = _submit_job(base_url, content, provider)
+    submit_resp = _submit_job(base_url, content, provider, model_name=model_name)
 
     if submit_resp.get("error"):
         return submit_resp
 
     job_id = submit_resp.get("job_id")
     if not job_id:
-        return {"error": True, "status_code": None,
-                "message": "No job_id returned from /calculate"}
+        return {"error": True, "status_code": None, "message": "No job_id returned from /calculate"}
 
     return _wait_for_result(base_url, job_id)
 
@@ -457,20 +527,31 @@ def main():
         description="Calculate BCP (13 dimensions) for a user story via local API server"
     )
     parser.add_argument(
-        "--id", type=int, default=0,
+        "--id",
+        type=int,
+        default=0,
         help="Numeric story ID (default: 0)",
     )
     parser.add_argument(
-        "--key", default="",
+        "--key",
+        default="",
         help="Story key for traceability (auto-generated if omitted)",
     )
     parser.add_argument(
-        "--base-url", default=DEFAULT_BASE_URL,
+        "--base-url",
+        default=DEFAULT_BASE_URL,
         help=f"API base URL (default: {DEFAULT_BASE_URL})",
     )
     parser.add_argument(
-        "--provider", choices=ALLOWED_PROVIDERS, default="openai",
+        "--provider",
+        choices=ALLOWED_PROVIDERS,
+        default="openai",
         help="LLM provider (default: openai)",
+    )
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Optional model name override for the selected provider",
     )
 
     source = parser.add_mutually_exclusive_group(required=True)
@@ -495,10 +576,15 @@ def main():
         try:
             title, description, auto_key = extract_from_markdown(args.file)
         except FileNotFoundError:
-            print(json.dumps({
-                "error": True, "status_code": None,
-                "message": f"File not found: {args.file}",
-            }))
+            print(
+                json.dumps(
+                    {
+                        "error": True,
+                        "status_code": None,
+                        "message": f"File not found: {args.file}",
+                    }
+                )
+            )
             sys.exit(1)
     else:
         if not args.description:
@@ -509,18 +595,27 @@ def main():
 
     # Validate description
     if not description.strip():
-        print(json.dumps({
-            "error": True,
-            "status_code": None,
-            "message": "No relevant sections found in the file. Ensure the story contains "
-                       "'## Narrativa de Negócio', '## Narrativa Técnica' and '## Critérios de Aceite'.",
-        }))
+        print(
+            json.dumps(
+                {
+                    "error": True,
+                    "status_code": None,
+                    "message": "No relevant sections found in the file. Ensure the story contains "
+                    "'## Narrativa de Negócio', '## Narrativa Técnica' and '## Critérios de Aceite'.",
+                }
+            )
+        )
         sys.exit(1)
 
     # Build the content string that the local API expects
     content = f"# {title}\n\n{description}"
 
-    result = calculate_bcp_13d(content=content, provider=args.provider, base_url=args.base_url)
+    result = calculate_bcp_13d(
+        content=content,
+        provider=args.provider,
+        base_url=args.base_url,
+        model_name=args.model,
+    )
 
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
