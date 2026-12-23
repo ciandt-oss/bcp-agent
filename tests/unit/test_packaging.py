@@ -1,5 +1,6 @@
 """Unit tests verifying package metadata and prompt distribution in sdist and wheel."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -90,9 +91,15 @@ def test_sdist_and_wheel_include_all_prompt_templates(tmp_path: Path) -> None:
         f"bm.build_sdist({str(out_dir)!r}); "
         f"bm.build_wheel({str(out_dir)!r})"
     )
+    clean_env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("COV_CORE", "COVERAGE_"))
+    }
     result = subprocess.run(
         [interpreter, "-c", build_script],
         cwd=staging_dir,
+        env=clean_env,
         capture_output=True,
         text=True,
         check=False,
