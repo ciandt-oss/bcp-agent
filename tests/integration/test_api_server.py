@@ -255,3 +255,44 @@ def test_process_bcp_calculation_failure_sets_failed_status_and_error(monkeypatc
     assert data["status"] == "failed"
     assert data["error"] == "Upstream provider unavailable"
     assert data["result"] is None
+
+
+def test_calculate_rejects_empty_and_oversized_content():
+    from src.api.models import MAX_STORY_CONTENT_LENGTH
+
+    client = TestClient(app)
+    empty_resp = client.post("/calculate", json={"content": "", "provider": "openai"})
+    assert empty_resp.status_code == 422
+    assert len(jobs) == 0
+
+    oversized_resp = client.post(
+        "/calculate",
+        json={"content": "x" * (MAX_STORY_CONTENT_LENGTH + 1), "provider": "openai"},
+    )
+    assert oversized_resp.status_code == 422
+    assert len(jobs) == 0
+
+
+def test_calculate_evicts_oldest_jobs_when_max_stored_jobs_reached(monkeypatch):
+    monkeypatch.setenv("BCP_MAX_JOBS", "2")
+
+    def fake_process(job_id: str, story_content: str, provider: str) -> None:
+        jobs[job_id] = {"status": "completed", "result": {"total_bcp": 1}, "warnings": []}
+
+    monkeypatch.setattr("src.api.server.process_bcp_calculation", fake_process)
+    client = TestClient(app)
+
+    r1 = client.post("/calculate", json={"content": "Story 1", "provider": "openai"})
+    r2 = client.post("/calculate", json={"content": "Story 2", "provider": "openai"})
+    r3 = client.post("/calculate", json={"content": "Story 3", "provider": "openai"})
+
+    id1, id2, id3 = r1.json()["job_id"], r2.json()["job_id"], r3.json()["job_id"]
+    assert len(jobs) == 2
+    assert id1 not in jobs
+    assert id2 in jobs
+    assert id3 in jobs
+
+    monkeypatch.setenv("BCP_MAX_JOBS", "invalid")
+    from src.api.server import DEFAULT_MAX_STORED_JOBS, _max_stored_jobs
+
+    assert _max_stored_jobs() == DEFAULT_MAX_STORED_JOBS

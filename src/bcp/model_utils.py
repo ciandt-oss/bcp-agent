@@ -4,8 +4,9 @@ Model utility functions for model-aware parameter handling and governance valida
 Reasoning models (GPT-5+, o-series, nano) do not accept the `temperature` parameter
 when reasoning is enabled (default: medium). Sending it causes the API to drop or
 reject the parameter. This module provides utilities to detect reasoning models,
-build request payloads that respect these constraints, normalize provider-qualified
-model identifiers, and validate model governance rules.
+build request payloads that respect these constraints, execute bounded HTTP 400
+reasoning fallbacks, normalize provider-qualified model identifiers, and validate
+model governance rules.
 
 For Anthropic Claude models, determinism is controlled via:
 - `temperature=0` — no sampling randomness
@@ -18,8 +19,9 @@ These are applied by ClaudeProvider and can be overridden via env vars:
 Reference: https://docs.litellm.ai/blog/gpt_6_sol_luna#notes
 """
 
+import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 _REASONING_INDICATORS: tuple[str, ...] = ("gpt-5", "gpt-6", "o1", "o3", "o4", "nano")
 
@@ -28,6 +30,19 @@ VALIDATED_MODELS_13D: tuple[str, ...] = (
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "amazon.nova-lite",
+)
+
+VALIDATED_MODEL_REASONING_PROFILE: Dict[str, bool] = {
+    "gpt-6-luna": True,
+    "gemini-3.5-flash-lite": False,
+    "gemini-3.1-flash-lite": False,
+    "amazon.nova-lite": False,
+}
+
+_REASONING_UNSUPPORTED_MARKERS: tuple[str, ...] = (
+    "reasoning_effort",
+    "reasoning effort",
+    "max_completion_tokens",
 )
 
 _BEDROCK_REGION_PREFIX_RE = re.compile(r"^(?:us|eu|apac|global)\.", re.IGNORECASE)
@@ -94,6 +109,45 @@ def build_chat_params(
         payload["temperature"] = temperature
         payload["max_tokens"] = max_tokens
     return payload
+
+
+def is_reasoning_effort_unsupported_error(response_text: str) -> bool:
+    """Return True when an HTTP 400 error body indicates unsupported reasoning parameters."""
+    lowered = response_text.lower()
+    return any(marker in lowered for marker in _REASONING_UNSUPPORTED_MARKERS)
+
+
+def strip_reasoning_params(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of payload without reasoning_effort/temperature, reverting max_tokens."""
+    fallback = dict(payload)
+    fallback.pop("reasoning_effort", None)
+    fallback.pop("temperature", None)
+    if "max_completion_tokens" in fallback:
+        fallback["max_tokens"] = fallback.pop("max_completion_tokens")
+    return fallback
+
+
+def execute_with_reasoning_fallback(
+    payload: Dict[str, Any],
+    send_request: Callable[[Dict[str, Any]], Any],
+    logger: Optional[logging.Logger] = None,
+) -> Any:
+    """Execute an LLM HTTP request and retry once only when HTTP 400 rejects reasoning params."""
+    response = send_request(payload)
+    status_code = getattr(response, "status_code", None)
+    response_text = str(getattr(response, "text", "") or "")
+    if (
+        status_code == 400
+        and "reasoning_effort" in payload
+        and is_reasoning_effort_unsupported_error(response_text)
+    ):
+        if logger is not None:
+            logger.warning(
+                "HTTP 400 rejecting reasoning_effort='none' — retrying once without "
+                "reasoning_effort and temperature (model defaults will apply)."
+            )
+        return send_request(strip_reasoning_params(payload))
+    return response
 
 
 def normalize_model_candidates(model_name: Optional[str]) -> List[str]:
@@ -193,11 +247,12 @@ def validate_model_governance(
     is_approved = any(candidate.lower() in approved_lower for candidate in candidates)
 
     if not is_approved:
-        approved_label = (
-            f"Approved validated models: {', '.join(approved_models)}"
-            if is_multi_model_validated and len(approved_models) > 1
-            else f"Calibrated reference model: {', '.join(approved_models)}"
-        )
+        if not approved_models:
+            approved_label = "No validated models configured for this pipeline"
+        elif is_multi_model_validated and len(approved_models) > 1:
+            approved_label = f"Approved validated models: {', '.join(approved_models)}"
+        else:
+            approved_label = f"Calibrated reference model: {', '.join(approved_models)}"
         warnings.append(
             f"Model '{model_name}' is not validated for BCP version '{pipeline_version}' "
             f"({pipeline_id}). Score variation (CV) may be high. {approved_label}."

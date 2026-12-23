@@ -26,7 +26,9 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain_openai import ChatOpenAI
 from pydantic import model_validator
 
-from .model_utils import is_reasoning_model
+from .model_utils import execute_with_reasoning_fallback, is_reasoning_model
+
+_logger = logging.getLogger(__name__)
 
 AGENT_ID_BCP_OSS = "046c72fe-99ed-4373-a71e-4a5587345a71"
 FLOW_LITELLM_REQUEST_TIMEOUT_SECONDS = 300
@@ -256,24 +258,16 @@ class FlowLiteLLMChatModel(BaseChatModel):
             payload["stop"] = stop
 
         try:
-            response = requests.post(
-                url,
-                json=payload,
-                headers=headers,
-                timeout=FLOW_LITELLM_REQUEST_TIMEOUT_SECONDS,
-            )
-
-            if response.status_code == 400 and "reasoning_effort" in payload:
-                payload.pop("reasoning_effort")
-                payload.pop("temperature", None)
-                if "max_completion_tokens" in payload:
-                    payload["max_tokens"] = payload.pop("max_completion_tokens")
-                response = requests.post(
+            response = execute_with_reasoning_fallback(
+                payload=payload,
+                send_request=lambda req_payload: requests.post(
                     url,
-                    json=payload,
+                    json=req_payload,
                     headers=headers,
                     timeout=FLOW_LITELLM_REQUEST_TIMEOUT_SECONDS,
-                )
+                ),
+                logger=_logger,
+            )
 
             response.raise_for_status()
             data = response.json()

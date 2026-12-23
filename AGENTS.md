@@ -416,6 +416,8 @@ Coverage is configured in `.coveragerc` and `pyproject.toml`. Coverage source is
 - **`SimpleLLMProvider` is the default provider** — it uses httpx directly instead of the openai SDK, which avoids compatibility issues with local gateways that hang when receiving `Authorization` headers with placeholder tokens.
 - **The bcp-calculator-13d skill is in alpha** — scoring results may vary between runs.
 - **Prompt templates support automatic model-specific overrides** — see `src/bcp/prompts/thirteen/overrides/gpt-6-luna/` (resolved automatically for `gpt-6-luna` and provider-qualified names like `openai/gpt-6-luna`).
+- **1:1 upstream prompt mirror (`src/bcp/prompts/`)** — all 36 `.md` files mirror `flow-tenant-aims-complexity-calculator/src/main/resources/prompts/` via `rsync --delete` (33 active `CellSpec.prompt` templates + 1 model override + 2 unreferenced legacy upstream files: `thirteen/functional/business-rules-version-score-5.md` and `thirteen/functional-scoring.md`). Those 2 legacy files are never loaded at runtime because `src/bcp/pipelines.py` binds explicit template paths rather than globs.
+- **API payload limit and bounded job store** — `POST /calculate` enforces `1 <= len(content) <= 50_000`, and in-memory `jobs` uses thread-safe bounded eviction (`BCP_MAX_JOBS`, default `500`, evicting oldest completed/failed jobs first).
 - **MCP servers never mutate `os.environ`** — `run_mcp.py` and `run_mcp_http_server.py` forward per-call overrides directly to `BCPCalculator` inside `asyncio.to_thread` for concurrency safety.
 
 ## Integration Options

@@ -35,9 +35,10 @@ You can also configure the server using environment variables in the `.env` file
 API_HOST=127.0.0.1
 API_PORT=8000
 BCP_VERSION=13d
+BCP_MAX_JOBS=500
 ```
 
-Once started, the API server will be available at `http://host:port/`.
+Once started, the API server will be available at `http://host:port/`. In-memory job history is bounded to `BCP_MAX_JOBS` entries (default `500`, evicting oldest completed/failed jobs first) and `POST /calculate` enforces a maximum `content` length of `50,000` characters.
 
 ## API Endpoints
 

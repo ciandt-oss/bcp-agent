@@ -6,11 +6,18 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+MAX_STORY_CONTENT_LENGTH: int = 50_000
+
 
 class StoryRequest(BaseModel):
     """Request model for BCP calculation."""
 
-    content: str = Field(..., description="User story content")
+    content: str = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_STORY_CONTENT_LENGTH,
+        description="User story content",
+    )
     provider: str = Field("openai", description="LLM provider to use")
     version: Optional[str] = Field(
         None,

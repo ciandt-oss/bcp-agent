@@ -3,10 +3,14 @@
 import pytest
 
 from bcp.model_utils import (
+    VALIDATED_MODEL_REASONING_PROFILE,
     VALIDATED_MODELS_13D,
     build_chat_params,
+    execute_with_reasoning_fallback,
+    is_reasoning_effort_unsupported_error,
     is_reasoning_model,
     normalize_model_candidates,
+    strip_reasoning_params,
     validate_model_governance,
 )
 
@@ -284,3 +288,94 @@ def test_validate_model_governance_gracefully_handles_empty_model(
     )
     assert is_compliant is True
     assert warnings == []
+
+
+def test_is_reasoning_model_matches_every_validated_13d_model() -> None:
+    assert set(VALIDATED_MODEL_REASONING_PROFILE.keys()) == set(VALIDATED_MODELS_13D)
+    for model_name in VALIDATED_MODELS_13D:
+        assert is_reasoning_model(model_name) is VALIDATED_MODEL_REASONING_PROFILE[model_name]
+
+
+def test_validate_model_governance_with_empty_approved_models_and_pipeline_default_fallback() -> (
+    None
+):
+    from bcp.pipelines import PIPELINES
+
+    is_compliant_empty, warnings_empty = validate_model_governance(
+        model_name="gpt-6-luna",
+        approved_models=(),
+        pipeline_version="custom",
+        pipeline_id="custom-v1",
+        temperature=0.0,
+        is_multi_model_validated=False,
+    )
+    assert is_compliant_empty is False
+    assert len(warnings_empty) == 1
+    assert "No validated models configured for this pipeline" in warnings_empty[0]
+
+    for version in ("simplified-v2", "simplified-v1", "independent", "fp-snap"):
+        spec = PIPELINES[version]
+        assert spec.validated_models == ()
+        assert spec.approved_models == (spec.default_model,)
+        ok, warn = validate_model_governance(
+            model_name=spec.default_model,
+            approved_models=spec.approved_models,
+            pipeline_version=spec.version,
+            pipeline_id=spec.pipeline_id,
+            temperature=0.0,
+            is_multi_model_validated=bool(spec.validated_models),
+        )
+        assert ok is True
+        assert warn == []
+
+
+def test_execute_with_reasoning_fallback_behavior() -> None:
+    import logging
+    from types import SimpleNamespace
+
+    assert is_reasoning_effort_unsupported_error('{"error": "reasoning_effort not supported"}')
+    assert is_reasoning_effort_unsupported_error("Unknown parameter: max_completion_tokens")
+    assert not is_reasoning_effort_unsupported_error('{"error": "context_length_exceeded"}')
+
+    original_payload = {
+        "model": "gpt-6-luna",
+        "messages": [{"role": "user", "content": "hi"}],
+        "reasoning_effort": "none",
+        "temperature": 0,
+        "max_completion_tokens": 4096,
+    }
+    stripped = strip_reasoning_params(original_payload)
+    assert "reasoning_effort" not in stripped
+    assert "temperature" not in stripped
+    assert "max_completion_tokens" not in stripped
+    assert stripped["max_tokens"] == 4096
+    assert "reasoning_effort" in original_payload
+
+    unrelated_calls = []
+
+    def send_unrelated_400(req_payload: dict) -> SimpleNamespace:
+        unrelated_calls.append(dict(req_payload))
+        return SimpleNamespace(status_code=400, text='{"error": "context_length_exceeded"}')
+
+    resp_unrelated = execute_with_reasoning_fallback(
+        payload=original_payload,
+        send_request=send_unrelated_400,
+        logger=logging.getLogger("test"),
+    )
+    assert resp_unrelated.status_code == 400
+    assert len(unrelated_calls) == 1
+
+    double_400_calls = []
+
+    def send_reasoning_400_twice(req_payload: dict) -> SimpleNamespace:
+        double_400_calls.append(dict(req_payload))
+        return SimpleNamespace(status_code=400, text='{"error": "reasoning_effort unsupported"}')
+
+    resp_double = execute_with_reasoning_fallback(
+        payload=original_payload,
+        send_request=send_reasoning_400_twice,
+        logger=logging.getLogger("test"),
+    )
+    assert resp_double.status_code == 400
+    assert len(double_400_calls) == 2
+    assert "reasoning_effort" not in double_400_calls[1]

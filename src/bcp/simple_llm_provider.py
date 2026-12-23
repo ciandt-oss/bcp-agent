@@ -13,7 +13,7 @@ import httpx
 from langchain_core.language_models import BaseLanguageModel
 
 from .llm_providers import LLMProvider
-from .model_utils import build_chat_params
+from .model_utils import build_chat_params, execute_with_reasoning_fallback
 
 PLACEHOLDER_KEYS = {"", "test-key", "dummy", "none", "placeholder", "fake"}
 
@@ -77,18 +77,16 @@ class SimpleLLMProvider(LLMProvider):
         )
 
         try:
-            response = httpx.post(url, json=payload, headers=headers, timeout=self.timeout)
-
-            if response.status_code == 400 and "reasoning_effort" in payload:
-                self.logger.warning(
-                    "HTTP 400 with reasoning_effort='none' — model may not support it. "
-                    "Retrying without reasoning_effort and temperature (model defaults will apply)."
-                )
-                payload.pop("reasoning_effort")
-                payload.pop("temperature", None)
-                if "max_completion_tokens" in payload:
-                    payload["max_tokens"] = payload.pop("max_completion_tokens")
-                response = httpx.post(url, json=payload, headers=headers, timeout=self.timeout)
+            response = execute_with_reasoning_fallback(
+                payload=payload,
+                send_request=lambda req_payload: httpx.post(
+                    url,
+                    json=req_payload,
+                    headers=headers,
+                    timeout=self.timeout,
+                ),
+                logger=self.logger,
+            )
 
             response.raise_for_status()
             data = response.json()

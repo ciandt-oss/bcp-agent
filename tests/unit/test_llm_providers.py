@@ -570,3 +570,49 @@ def test_claude_provider_passes_api_key_and_base_url_to_chat_anthropic(mock_chat
     assert kwargs["anthropic_api_url"] == "https://anthropic-proxy.local"
     assert kwargs["model"] == "claude-sonnet-4-6"
     assert kwargs["temperature"] == 0
+
+
+@patch("bcp.llm_providers.requests.post")
+def test_flow_litellm_unrelated_400_does_not_retry(mock_post):
+    bad_response = MagicMock()
+    bad_response.status_code = 400
+    bad_response.text = '{"error": "context_length_exceeded"}'
+    bad_response.raise_for_status.side_effect = RuntimeError("400 Bad Request")
+    mock_post.return_value = bad_response
+
+    model = FlowLiteLLMChatModel(
+        base_url="https://example.com/flow-litellm",
+        flow_tenant="test-tenant",
+        flow_agent="test-agent",
+        model_name="gpt-6-luna",
+        temperature=0,
+        max_tokens=4096,
+        api_key="test-token",
+    )
+    with pytest.raises(RuntimeError, match="400 Bad Request"):
+        model._generate([HumanMessage(content="hello")])
+
+    assert mock_post.call_count == 1
+
+
+@patch("bcp.llm_providers.requests.post")
+def test_flow_litellm_reasoning_400_then_400_retries_once_and_propagates(mock_post):
+    bad_response = MagicMock()
+    bad_response.status_code = 400
+    bad_response.text = '{"error": "reasoning_effort none not supported"}'
+    bad_response.raise_for_status.side_effect = RuntimeError("400 Bad Request")
+    mock_post.return_value = bad_response
+
+    model = FlowLiteLLMChatModel(
+        base_url="https://example.com/flow-litellm",
+        flow_tenant="test-tenant",
+        flow_agent="test-agent",
+        model_name="gpt-6-astra",
+        temperature=0,
+        max_tokens=4096,
+        api_key="test-token",
+    )
+    with pytest.raises(RuntimeError, match="400 Bad Request"):
+        model._generate([HumanMessage(content="hello")])
+
+    assert mock_post.call_count == 2

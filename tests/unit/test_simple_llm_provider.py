@@ -316,3 +316,43 @@ def test_invoke_400_fallback_removes_reasoning_effort_and_temperature(
     assert second_payload["max_tokens"] == 4096
 
     assert result == "Response"
+
+
+@patch("bcp.simple_llm_provider.httpx.post")
+def test_invoke_unrelated_400_does_not_retry(mock_post, logger, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    bad_response = MagicMock()
+    bad_response.status_code = 400
+    bad_response.text = '{"error": "context_length_exceeded"}'
+    bad_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+        "400 Bad Request",
+        request=MagicMock(),
+        response=bad_response,
+    )
+    mock_post.return_value = bad_response
+
+    provider = SimpleLLMProvider(logger, model="gpt-6-luna", base_url="http://localhost:8080/v1")
+    with pytest.raises(httpx.HTTPStatusError):
+        provider.invoke("Hello")
+
+    assert mock_post.call_count == 1
+
+
+@patch("bcp.simple_llm_provider.httpx.post")
+def test_invoke_reasoning_400_then_400_retries_once_and_propagates(mock_post, logger, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    bad_response = MagicMock()
+    bad_response.status_code = 400
+    bad_response.text = '{"error": "reasoning_effort none not supported"}'
+    bad_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+        "400 Bad Request",
+        request=MagicMock(),
+        response=bad_response,
+    )
+    mock_post.return_value = bad_response
+
+    provider = SimpleLLMProvider(logger, model="gpt-6-astra", base_url="http://localhost:8080/v1")
+    with pytest.raises(httpx.HTTPStatusError):
+        provider.invoke("Hello")
+
+    assert mock_post.call_count == 2
